@@ -6,7 +6,8 @@ completion, go to definition, rename and formatting. The binaries and the exampl
 project can be run, from the Run and Debug panel and beside the tabs of the editor: the IDE
 runs them with `cargo run` in the folder of the project. `cargo check`, `clippy`, `build` and
 `test`, for the whole workspace, are in the same list. The tests beside the code and in `tests/` are in the Tests panel, by crate
-and module, and have a mark in the editor.
+and module, and have a mark in the editor. They are run with `cargo test`, one, some or all;
+the tests in comments are not among them.
 
 A folder is a Rust project if it has a `Cargo.lock`, which is the top of a workspace or a
 crate on its own. All the crates of a workspace share one rust-analyzer. A project that was

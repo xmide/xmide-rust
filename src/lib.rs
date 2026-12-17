@@ -2,13 +2,15 @@
 //!
 //! The language, the kind of project and rust-analyzer, which the IDE starts and talks to
 //! itself, are in its manifest (`xmide-plugin.toml`). The component finds what can be run in a
-//! workspace, and its tests. It has to answer every call of the plugin API, but the manifest asks only for
+//! workspace, and its tests, and runs them. It has to answer every call of the plugin API, but the manifest asks only for
 //! some.
 
 mod cargo;
 mod runs;
 mod source;
 mod test_items;
+mod test_output;
+mod test_runs;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -89,6 +91,7 @@ fn give_tests(root: &str, workspace: &Workspace) -> bool {
     let sources = all.entry(root.to_owned()).or_default();
     let found = test_items::find(root, workspace, &files.collect(), sources, read, is_late);
     if let Some(items) = &found {
+        test_runs::set_items(root, items);
         tests::set_items(root, items);
     }
     found.is_some()
@@ -184,11 +187,13 @@ impl Plugin for Rust {
         asked(root, Subject::Tests);
     }
 
-    fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
-        tests::finish(run);
+    fn run_tests(run: tests::RunId, root: String, tests: Vec<String>) {
+        test_runs::start(run, root, &tests);
     }
 
-    fn cancel_test_run(_: tests::RunId) {}
+    fn cancel_test_run(run: tests::RunId) {
+        test_runs::cancel(run);
+    }
 
     fn discover_run_configurations(root: String, _project: String) {
         asked(root, Subject::Runs);
@@ -203,9 +208,11 @@ impl Plugin for Rust {
     ) {
         let is_stderr = matches!(output, process::OutputStream::Stderr);
         discovery().printed(process, is_stderr, &bytes);
+        test_runs::printed(process, is_stderr, &bytes);
     }
 
     fn handle_process_exit(process: process::ProcessId, exit_code: Option<i32>) {
+        test_runs::ended(process, exit_code);
         let answer = discovery().ended(process, exit_code);
         if let Some(answer) = answer {
             give(answer);

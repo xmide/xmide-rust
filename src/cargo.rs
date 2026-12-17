@@ -66,18 +66,67 @@ impl Workspace {
         let targets = targets.filter_map(|target| {
             let file = target.src_path.strip_prefix(&self.workspace_root)?;
             let file = file.replace('\\', "/").trim_start_matches('/').to_owned();
-            let kinds = ["bin", "test", "example", "bench"];
-            let kind = kinds.into_iter().find(|kind| target.is(kind));
             Some(TestTarget {
                 package: &package.name,
-                // The others are the kinds of library.
-                kind: kind.unwrap_or("lib"),
+                kind: target_kind(&target.kind),
                 name: &target.name,
                 file,
             })
         });
         targets.collect()
     }
+}
+
+/// `lib`, `bin`, `test`, `example` or `bench`, for the kinds cargo gives a target.
+fn target_kind(kinds: &[String]) -> &'static str {
+    let known = ["bin", "test", "example", "bench"];
+    let kind = known
+        .into_iter()
+        .find(|kind| kinds.iter().any(|it| it == kind));
+    // The others are the kinds of library.
+    kind.unwrap_or("lib")
+}
+
+/// The id, as [`TestTarget::id`], of the target a program with tests was built from, and the
+/// name of its file: from a line of `cargo test --message-format json`. `None` if it says
+/// something else.
+pub fn test_program(line: &str) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    struct Artifact {
+        package_id: String,
+        target: ArtifactTarget,
+        profile: Profile,
+        executable: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct ArtifactTarget {
+        name: String,
+        kind: Vec<String>,
+    }
+    #[derive(Deserialize)]
+    struct Profile {
+        test: bool,
+    }
+    let artifact: Artifact = serde_json::from_str(line).ok()?;
+    let program = artifact.executable.filter(|_| artifact.profile.test)?;
+    // `path+file:///folder/of/shop#0.1.0`, or `...#shop@0.1.0` if the folder has another name.
+    let (place, version) = artifact.package_id.rsplit_once('#')?;
+    let package = match version.split_once('@') {
+        Some((name, _)) => name,
+        None => file_name(place),
+    };
+    let target = TestTarget {
+        package,
+        kind: target_kind(&artifact.target.kind),
+        name: &artifact.target.name,
+        file: String::new(),
+    };
+    Some((target.id(), file_name(&program).to_owned()))
+}
+
+/// The last part of a path.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Something with tests that cargo builds.
@@ -348,6 +397,27 @@ mod tests {
                 "test --workspace",
             ]
         );
+    }
+
+    #[test]
+    fn a_program_with_tests_is_told_by_its_file() {
+        let line = |id: &str, test: bool, program: &str| {
+            format!(
+                r#"{{"reason": "compiler-artifact", "package_id": "path+file:///ws/{id}",
+                    "target": {{"kind": ["rlib"], "name": "shop"}},
+                    "profile": {{"test": {test}}}, "executable": {program}}}"#
+            )
+        };
+        let program = r#""/ws/target/debug/deps/shop-12ab""#;
+        let found = Some(("shop/lib/shop".to_owned(), "shop-12ab".to_owned()));
+        assert_eq!(test_program(&line("shop#0.1.0", true, program)), found);
+        assert_eq!(
+            test_program(&line("folder#shop@0.1.0", true, program)),
+            found
+        );
+        assert_eq!(test_program(&line("shop#0.1.0", false, program)), None);
+        assert_eq!(test_program(&line("shop#0.1.0", true, "null")), None);
+        assert_eq!(test_program(r#"{"reason": "build-finished"}"#), None);
     }
 
     #[test]
