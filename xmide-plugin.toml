@@ -5,7 +5,7 @@ api_version = "0.1"
 # Where `cargo build --target wasm32-wasip2 --release` puts the component, so this folder
 # can be installed as it is.
 entry = "target/wasm32-wasip2/release/xmide_rust.wasm"
-# The IDE runs rust-analyzer for it.
+# The IDE runs rust-analyzer for it, and the plugin asks cargo about the workspace.
 capabilities = ["process"]
 
 [[contributes.languages]]
@@ -24,3 +24,7 @@ id = "rust-analyzer"
 languages = ["rust"]
 projects = ["cargo"]
 program = "rust-analyzer"
+
+# The binaries and the examples of the workspace.
+[contributes.run]
+projects = ["cargo"]
