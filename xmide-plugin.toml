@@ -1,0 +1,26 @@
+id = "xmide.rust"
+name = "Rust"
+version = "0.1.0"
+api_version = "0.1"
+# Where `cargo build --target wasm32-wasip2 --release` puts the component, so this folder
+# can be installed as it is.
+entry = "target/wasm32-wasip2/release/xmide_rust.wasm"
+# The IDE runs rust-analyzer for it.
+capabilities = ["process"]
+
+[[contributes.languages]]
+id = "rust"
+patterns = ["*.rs"]
+
+# Cargo.lock and not Cargo.toml: each crate of a workspace has a Cargo.toml, and only the
+# workspace has a Cargo.lock. A file belongs to the nearest root, so this way the crates of
+# a workspace share one rust-analyzer.
+[[contributes.projects]]
+id = "cargo"
+markers = ["Cargo.lock"]
+
+[[contributes.language-servers]]
+id = "rust-analyzer"
+languages = ["rust"]
+projects = ["cargo"]
+program = "rust-analyzer"

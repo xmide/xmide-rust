@@ -1,0 +1,19 @@
+# The Rust plugin of xmide: see README.md.
+[package]
+name = "xmide-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The core's repository is a sibling of this one.
+xm_plugin_api = { path = "../ide/crates/xm_plugin_api", features = ["guest"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
