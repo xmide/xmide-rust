@@ -2,21 +2,27 @@
 //!
 //! The language, the kind of project and rust-analyzer, which the IDE starts and talks to
 //! itself, are in its manifest (`xmide-plugin.toml`). The component finds what can be run in a
-//! workspace. It has to answer every call of the plugin API, but the manifest asks only for
+//! workspace, and its tests. It has to answer every call of the plugin API, but the manifest asks only for
 //! some.
 
 mod cargo;
 mod runs;
+mod source;
+mod test_items;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use xm_plugin_api::guest::{
-    self, MessageLevel, NotificationId, Plugin, decorations, editor, process, run, tests,
+    self, MessageLevel, NotificationId, Plugin, decorations, editor, files, process, run, tests,
     view::{Event, Node, NodeKind, Tree},
 };
 
-use runs::{Answer, Discovery};
+use cargo::Workspace;
+use runs::{Answer, Discovery, Subject};
+use test_items::Sources;
 
 struct Rust;
 
@@ -27,9 +33,24 @@ fn discovery() -> MutexGuard<'static, Discovery> {
     DISCOVERY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Asks cargo what can be run in the workspace at `root`. The answer comes when it ends, in
+/// What was found in the files of each workspace, by its root.
+static SOURCES: LazyLock<Mutex<HashMap<String, Sources>>> = LazyLock::new(Mutex::default);
+
+/// How long the files of a workspace are read in one call. Every plugin waits meanwhile, and
+/// the IDE stops one that takes five seconds.
+const READING_TIME: Duration = Duration::from_secs(1);
+
+/// The IDE asks about the workspace at `root`.
+fn asked(root: String, subject: Subject) {
+    let start = discovery().ask(&root, subject);
+    if start {
+        look(root, &[subject]);
+    }
+}
+
+/// Asks cargo what is in the workspace at `root`. The answer comes when it ends, in
 /// [`Plugin::handle_process_exit`].
-fn look_for_programs(root: String) {
+fn look(root: String, subjects: &[Subject]) {
     let options = process::SpawnOptions {
         program: "cargo".into(),
         args: cargo::METADATA_ARGS.map(str::to_owned).to_vec(),
@@ -37,7 +58,7 @@ fn look_for_programs(root: String) {
         env: Vec::new(),
     };
     match process::spawn_background(&options) {
-        Ok(process) => discovery().started(process, root),
+        Ok(process) => discovery().started(process, root, subjects),
         Err(error) => {
             let answer = discovery().not_started(root, error);
             give(answer);
@@ -45,9 +66,39 @@ fn look_for_programs(root: String) {
     }
 }
 
-/// Gives the IDE what can be run in a workspace, and tells the user what is wrong with it.
+/// Gives the IDE the tests of a workspace. Whether all of its files were read: otherwise it
+/// has to be called again. The IDE drops them if it did not ask.
+fn give_tests(root: &str, workspace: &Workspace) -> bool {
+    let files = match files::list_files(root, &["*.rs".to_owned()]) {
+        Ok(files) => files,
+        Err(error) => {
+            let text = format!("cannot look for the tests of {root}: {error}");
+            guest::log(guest::LogLevel::Warn, &text);
+            return true;
+        }
+    };
+    let files = files.into_iter();
+    let files = files.map(|file| (file.path, (file.size, file.modified)));
+    let read = |path: &str| {
+        let bytes = files::read_file(root, path).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let start = Instant::now();
+    let is_late = || start.elapsed() > READING_TIME;
+    let mut all = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
+    let sources = all.entry(root.to_owned()).or_default();
+    let found = test_items::find(root, workspace, &files.collect(), sources, read, is_late);
+    if let Some(items) = &found {
+        tests::set_items(root, items);
+    }
+    found.is_some()
+}
+
+/// Gives the IDE what is in a workspace, and tells the user what is wrong with it. One that
+/// cargo cannot read has nothing to run, and keeps the tests it had.
 fn give(answer: Answer) {
-    let entries = answer.entries.into_iter();
+    let entries = answer.workspace.as_ref().map(cargo::entries);
+    let entries = entries.unwrap_or_default().into_iter();
     let configurations = entries.map(|entry| run::RunConfiguration {
         id: entry.id,
         label: entry.label,
@@ -65,8 +116,10 @@ fn give(answer: Answer) {
         let text = format!("Cargo cannot read {}: {problem}", name.to_string_lossy());
         guest::show_message(MessageLevel::Error, &text);
     }
-    if answer.again {
-        look_for_programs(answer.root);
+    let workspace = answer.workspace.as_ref();
+    let is_done = workspace.is_none_or(|workspace| give_tests(&answer.root, workspace));
+    if answer.again || !is_done {
+        look(answer.root, &[Subject::Runs, Subject::Tests]);
     }
 }
 
@@ -127,7 +180,9 @@ impl Plugin for Rust {
 
     fn handle_document_closed(_: decorations::DocumentId) {}
 
-    fn discover_tests(_root: String, _project: String) {}
+    fn discover_tests(root: String, _project: String) {
+        asked(root, Subject::Tests);
+    }
 
     fn run_tests(run: tests::RunId, _root: String, _tests: Vec<String>) {
         tests::finish(run);
@@ -136,10 +191,7 @@ impl Plugin for Rust {
     fn cancel_test_run(_: tests::RunId) {}
 
     fn discover_run_configurations(root: String, _project: String) {
-        let start = discovery().ask(&root);
-        if start {
-            look_for_programs(root);
-        }
+        asked(root, Subject::Runs);
     }
 
     fn handle_notification_closed(_: NotificationId, _action: Option<u32>) {}
@@ -202,6 +254,7 @@ mod tests_of_the_manifest {
         // Each crate of a workspace has one.
         assert!(!project.marks("Cargo.toml"));
         assert_eq!(manifest.run.expect("runs").projects, ["cargo"]);
+        assert_eq!(manifest.tests.expect("tests").projects, ["cargo"]);
     }
 
     #[test]

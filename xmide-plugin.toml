@@ -28,3 +28,7 @@ program = "rust-analyzer"
 # The binaries and the examples of the workspace, and the usual cargo commands.
 [contributes.run]
 projects = ["cargo"]
+
+# The tests of the workspace, by crate and module.
+[contributes.tests]
+projects = ["cargo"]

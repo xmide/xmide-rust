@@ -1,13 +1,23 @@
-//! Finding what can be run in each workspace: cargo is asked, and what it prints is collected
+//! Asking what is in each workspace, for what can be run in it and for its tests: cargo is asked, and what it prints is collected
 //! until it ends. Nothing here calls the IDE: `lib.rs` does what these answers say.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::cargo::{self, Entry};
+use crate::cargo::Workspace;
+
+/// What the IDE asks about a workspace. It asks both when a file is written, one after the
+/// other, and one cargo answers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    Runs,
+    Tests,
+}
 
 /// A cargo that is running.
 struct Question {
     root: String,
+    /// What it answers.
+    subjects: Vec<Subject>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
@@ -16,8 +26,8 @@ struct Question {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Answer {
     pub root: String,
-    /// What can be run there now: nothing if cargo cannot read it.
-    pub entries: Vec<Entry>,
+    /// What is there now. `None` if cargo cannot read it.
+    pub workspace: Option<Workspace>,
     /// What is wrong, if the user was not told yet.
     pub problem: Option<String>,
     /// Whether it has to be asked again: something changed after it had started.
@@ -37,19 +47,25 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    /// The IDE asks about `root`. Whether a cargo has to be started for it now.
-    pub fn ask(&mut self, root: &str) -> bool {
-        let is_running = self.running.values().any(|it| it.root == root);
-        if is_running {
-            self.again.insert(root.to_owned());
+    /// The IDE asks about `root`. Whether a cargo has to be started for it now. One that is
+    /// running also answers the first question about the other subject; a second one about
+    /// the same means that something changed.
+    pub fn ask(&mut self, root: &str, subject: Subject) -> bool {
+        let Some(question) = self.running.values_mut().find(|it| it.root == root) else {
+            return true;
+        };
+        match question.subjects.contains(&subject) {
+            true => drop(self.again.insert(root.to_owned())),
+            false => question.subjects.push(subject),
         }
-        !is_running
+        false
     }
 
-    /// The process started for `root`.
-    pub fn started(&mut self, process: u64, root: String) {
+    /// The process started for `root`, to answer `subjects`.
+    pub fn started(&mut self, process: u64, root: String, subjects: &[Subject]) {
         let question = Question {
             root,
+            subjects: subjects.to_vec(),
             stdout: Vec::new(),
             stderr: Vec::new(),
         };
@@ -73,32 +89,31 @@ impl Discovery {
     /// A process ended. `None` if it is none of these.
     pub fn ended(&mut self, process: u64, exit_code: Option<i32>) -> Option<Answer> {
         let question = self.running.remove(&process)?;
-        let entries = match exit_code {
-            Some(0) => cargo::programs(&String::from_utf8_lossy(&question.stdout))
-                .map(|programs| cargo::entries(&programs)),
+        let workspace = match exit_code {
+            Some(0) => Workspace::parse(&String::from_utf8_lossy(&question.stdout)),
             _ => {
                 let stderr = String::from_utf8_lossy(&question.stderr);
                 Err(reason(&stderr, &question.root))
             }
         };
-        Some(self.answer(question.root, entries))
+        Some(self.answer(question.root, workspace))
     }
 
-    fn answer(&mut self, root: String, entries: Result<Vec<Entry>, String>) -> Answer {
+    fn answer(&mut self, root: String, workspace: Result<Workspace, String>) -> Answer {
         let again = self.again.remove(&root);
-        let (entries, problem) = match entries {
-            Ok(entries) => {
+        let (workspace, problem) = match workspace {
+            Ok(workspace) => {
                 self.problems.remove(&root);
-                (entries, None)
+                (Some(workspace), None)
             }
             Err(error) => {
                 let told = self.problems.insert(root.clone(), error.clone());
-                (Vec::new(), (told.as_ref() != Some(&error)).then_some(error))
+                (None, (told.as_ref() != Some(&error)).then_some(error))
             }
         };
         Answer {
             root,
-            entries,
+            workspace,
             problem,
             again,
         }
@@ -130,14 +145,14 @@ fn reason(stderr: &str, root: &str) -> String {
 mod tests {
     use super::*;
 
-    const SHOP: &[u8] = br#"{"packages": [{"name": "shop", "targets":
-        [{"name": "shop", "kind": ["bin"], "crate_types": ["bin"]}]}]}"#;
+    const SHOP: &[u8] =
+        br#"{"workspace_root": "/shop", "packages": [{"name": "shop", "targets": []}]}"#;
 
     #[test]
     fn what_cargo_prints_in_pieces_is_read_when_it_ends() {
         let mut discovery = Discovery::default();
-        assert!(discovery.ask("/shop"));
-        discovery.started(7, "/shop".into());
+        assert!(discovery.ask("/shop", Subject::Runs));
+        discovery.started(7, "/shop".into(), &[Subject::Runs]);
         let (start, end) = SHOP.split_at(40);
         discovery.printed(7, false, start);
         discovery.printed(7, true, b"warning: something");
@@ -147,11 +162,8 @@ mod tests {
         assert_eq!(discovery.ended(8, Some(0)), None);
 
         let answer = discovery.ended(7, Some(0)).unwrap();
-        let ids: Vec<_> = answer.entries.iter().map(|it| &*it.id).take(2).collect();
-        assert_eq!(
-            (&*answer.root, &*ids),
-            ("/shop", &["bin:shop/shop", "cargo:check"][..])
-        );
+        assert_eq!(answer.root, "/shop");
+        assert_eq!(answer.workspace.unwrap().packages()[0].name, "shop");
         assert_eq!((answer.problem, answer.again), (None, false));
         assert_eq!(discovery.ended(7, Some(0)), None);
     }
@@ -159,19 +171,35 @@ mod tests {
     #[test]
     fn there_is_one_cargo_at_a_time_for_each_root() {
         let mut discovery = Discovery::default();
-        assert!(discovery.ask("/a"));
-        discovery.started(1, "/a".into());
+        assert!(discovery.ask("/a", Subject::Runs));
+        discovery.started(1, "/a".into(), &[Subject::Runs]);
         // However many times it is asked meanwhile, it is once more.
-        assert!(!discovery.ask("/a"));
-        assert!(!discovery.ask("/a"));
-        assert!(discovery.ask("/b"));
-        discovery.started(2, "/b".into());
+        assert!(!discovery.ask("/a", Subject::Runs));
+        assert!(!discovery.ask("/a", Subject::Runs));
+        assert!(discovery.ask("/b", Subject::Runs));
+        discovery.started(2, "/b".into(), &[Subject::Runs]);
 
         assert!(!discovery.ended(2, Some(0)).unwrap().again);
         assert!(discovery.ended(1, Some(0)).unwrap().again);
-        assert!(discovery.ask("/a"));
-        discovery.started(3, "/a".into());
+        assert!(discovery.ask("/a", Subject::Runs));
+        discovery.started(3, "/a".into(), &[Subject::Runs]);
         assert!(!discovery.ended(3, Some(0)).unwrap().again);
+    }
+
+    #[test]
+    fn one_cargo_answers_both_questions_of_a_change() {
+        let mut discovery = Discovery::default();
+        assert!(discovery.ask("/a", Subject::Runs));
+        discovery.started(1, "/a".into(), &[Subject::Runs]);
+        assert!(!discovery.ask("/a", Subject::Tests));
+        assert!(!discovery.ended(1, Some(0)).unwrap().again);
+
+        // The second change comes while it answers the first.
+        discovery.started(2, "/a".into(), &[Subject::Runs]);
+        discovery.ask("/a", Subject::Tests);
+        discovery.ask("/a", Subject::Runs);
+        discovery.ask("/a", Subject::Tests);
+        assert!(discovery.ended(2, Some(0)).unwrap().again);
     }
 
     #[test]
@@ -205,10 +233,10 @@ mod tests {
         let mut process = 0;
         let mut fail = |discovery: &mut Discovery, stderr: &str| {
             process += 1;
-            discovery.started(process, "/shop".into());
+            discovery.started(process, "/shop".into(), &[Subject::Runs]);
             discovery.printed(process, true, stderr.as_bytes());
             let answer = discovery.ended(process, Some(101)).unwrap();
-            assert_eq!(answer.entries, []);
+            assert_eq!(answer.workspace, None);
             answer.problem
         };
         let stderr = "warning: unused key\nerror: invalid manifest\n\nCaused by:\n  a typo\n";
@@ -220,7 +248,7 @@ mod tests {
         assert!(fail(&mut discovery, "").is_some());
 
         // Right, and then wrong in the same way: that is news again.
-        discovery.started(100, "/shop".into());
+        discovery.started(100, "/shop".into(), &[Subject::Runs]);
         discovery.printed(100, false, SHOP);
         assert_eq!(discovery.ended(100, Some(0)).unwrap().problem, None);
         assert!(fail(&mut discovery, "").is_some());

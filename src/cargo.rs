@@ -15,18 +15,20 @@ pub const METADATA_ARGS: [&str; 6] = [
 ];
 
 /// The part of what `cargo metadata` prints that is used here.
-#[derive(Deserialize)]
-struct Metadata {
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+pub struct Workspace {
+    /// Its folder, as cargo writes it in the paths of the targets.
+    workspace_root: String,
     packages: Vec<Package>,
 }
 
-#[derive(Deserialize)]
-struct Package {
-    name: String,
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+pub struct Package {
+    pub name: String,
     targets: Vec<Target>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 struct Target {
     name: String,
     kind: Vec<String>,
@@ -34,21 +36,96 @@ struct Target {
     /// The features without which cargo does not build it.
     #[serde(default, rename = "required-features")]
     required_features: Vec<String>,
+    /// Its first file.
+    src_path: String,
+    /// Whether `cargo test` runs its tests.
+    test: bool,
+}
+
+impl Target {
+    fn is(&self, kind: &str) -> bool {
+        self.kind.iter().any(|it| it == kind)
+    }
+}
+
+impl Workspace {
+    /// # Errors
+    /// If the text is not what `cargo metadata` prints.
+    pub fn parse(metadata: &str) -> Result<Self, String> {
+        serde_json::from_str(metadata).map_err(|error| error.to_string())
+    }
+
+    pub fn packages(&self) -> &[Package] {
+        &self.packages
+    }
+
+    /// The targets of a package whose tests `cargo test` runs, if they are in the workspace's
+    /// folder.
+    pub fn test_targets<'a>(&self, package: &'a Package) -> Vec<TestTarget<'a>> {
+        let targets = package.targets.iter().filter(|target| target.test);
+        let targets = targets.filter_map(|target| {
+            let file = target.src_path.strip_prefix(&self.workspace_root)?;
+            let file = file.replace('\\', "/").trim_start_matches('/').to_owned();
+            let kinds = ["bin", "test", "example", "bench"];
+            let kind = kinds.into_iter().find(|kind| target.is(kind));
+            Some(TestTarget {
+                package: &package.name,
+                // The others are the kinds of library.
+                kind: kind.unwrap_or("lib"),
+                name: &target.name,
+                file,
+            })
+        });
+        targets.collect()
+    }
+}
+
+/// Something with tests that cargo builds.
+pub struct TestTarget<'a> {
+    package: &'a str,
+    /// `lib`, `bin`, `test`, `example` or `bench`.
+    kind: &'static str,
+    name: &'a str,
+    /// Its first file, from the root, with `/` between folders.
+    pub file: String,
+}
+
+impl TestTarget<'_> {
+    /// Its name among those of the workspace. That of a test in it follows, after a `/`.
+    pub fn id(&self) -> String {
+        format!("{}/{}/{}", self.package, self.kind, self.name)
+    }
+
+    /// What the user reads.
+    pub fn label(&self) -> String {
+        let kind = match self.kind {
+            "lib" => "library",
+            "bin" => "binary",
+            "bench" => "benchmark",
+            kind => kind,
+        };
+        format!("{} ({kind})", self.name)
+    }
+
+    /// Whether its tests are those beside the code.
+    pub fn is_unit(&self) -> bool {
+        matches!(self.kind, "lib" | "bin")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProgramKind {
+enum ProgramKind {
     Binary,
     Example,
 }
 
 /// Something `cargo run` can start.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Program {
-    pub kind: ProgramKind,
-    pub package: String,
-    pub name: String,
-    pub features: Vec<String>,
+struct Program {
+    kind: ProgramKind,
+    package: String,
+    name: String,
+    features: Vec<String>,
 }
 
 impl Program {
@@ -94,11 +171,11 @@ pub struct Entry {
     pub args: Vec<String>,
 }
 
-/// What can be run in a workspace with these `programs`, as [`programs`] gives them: its
-/// binaries, so that the first is what the IDE offers to run, the commands for all of it, and
-/// its examples, which may be many.
-pub fn entries(programs: &[Program]) -> Vec<Entry> {
-    let entries = programs.iter().zip(labels(programs));
+/// What can be run in a workspace: its binaries, so that the first is what the IDE offers to
+/// run, the commands for all of it, and its examples, which may be many.
+pub fn entries(workspace: &Workspace) -> Vec<Entry> {
+    let programs = programs(workspace);
+    let entries = programs.iter().zip(labels(&programs));
     let entries = entries.map(|(program, label)| Entry {
         id: program.id(),
         label,
@@ -119,16 +196,11 @@ pub fn entries(programs: &[Program]) -> Vec<Entry> {
 }
 
 /// The binaries of the workspace, then its examples, each in cargo's order.
-///
-/// # Errors
-/// If the text is not what `cargo metadata` prints.
-pub fn programs(metadata: &str) -> Result<Vec<Program>, String> {
-    let metadata: Metadata = serde_json::from_str(metadata).map_err(|error| error.to_string())?;
+fn programs(workspace: &Workspace) -> Vec<Program> {
     let mut programs = Vec::new();
-    for package in metadata.packages {
-        for target in package.targets {
-            let is = |kind: &str| target.kind.iter().any(|it| it == kind);
-            let kind = match (is("bin"), is("example")) {
+    for package in &workspace.packages {
+        for target in &package.targets {
+            let kind = match (target.is("bin"), target.is("example")) {
                 (true, _) => ProgramKind::Binary,
                 // An example can also be a library, which does not run.
                 (_, true) if target.crate_types.iter().any(|it| it == "bin") => {
@@ -139,13 +211,13 @@ pub fn programs(metadata: &str) -> Result<Vec<Program>, String> {
             programs.push(Program {
                 kind,
                 package: package.name.clone(),
-                name: target.name,
-                features: target.required_features,
+                name: target.name.clone(),
+                features: target.required_features.clone(),
             });
         }
     }
     programs.sort_by_key(|program| program.kind == ProgramKind::Example);
-    Ok(programs)
+    programs
 }
 
 /// What the user reads for each of `programs`: its name, and its crate if another has the
@@ -173,7 +245,7 @@ mod tests {
     fn target(name: &str, kind: &str, crate_type: &str, more: &str) -> String {
         format!(
             r#"{{"name": "{name}", "kind": ["{kind}"], "crate_types": ["{crate_type}"],
-                "edition": "2024"{more}}}"#
+                "src_path": "/ws/{name}.rs", "test": true{more}}}"#
         )
     }
 
@@ -182,8 +254,10 @@ mod tests {
         format!(r#"{{"name": "{name}", "version": "0.1.0", "targets": [{targets}]}}"#)
     }
 
-    fn metadata(packages: &[String]) -> String {
-        format!(r#"{{"packages": [{}], "version": 1}}"#, packages.join(","))
+    fn workspace(packages: &[String]) -> Workspace {
+        let packages = packages.join(",");
+        let metadata = format!(r#"{{"packages": [{packages}], "workspace_root": "/ws"}}"#);
+        Workspace::parse(&metadata).unwrap()
     }
 
     #[test]
@@ -201,7 +275,7 @@ mod tests {
         );
         let features = r#", "required-features": ["cli", "color"]"#;
         let tools = package("tools", &[target("import", "bin", "bin", features)]);
-        let programs = programs(&metadata(&[shop, tools])).unwrap();
+        let programs = programs(&workspace(&[shop, tools]));
 
         let ids: Vec<_> = programs.iter().map(Program::id).collect();
         assert_eq!(
@@ -227,7 +301,7 @@ mod tests {
             target("shop", "example", "bin", ""),
         ];
         let other = package("b", &targets[..1]);
-        let programs = programs(&metadata(&[package("a", &targets), other])).unwrap();
+        let programs = programs(&workspace(&[package("a", &targets), other]));
         assert_eq!(
             labels(&programs),
             ["main of a", "shop", "main of b", "shop (example)"]
@@ -240,12 +314,12 @@ mod tests {
             target("shop", "bin", "bin", ""),
             target("demo", "example", "bin", ""),
         ];
-        let programs = programs(&metadata(&[package("shop", &targets)])).unwrap();
+        let shop = workspace(&[package("shop", &targets)]);
         let shown = |entries: Vec<Entry>| {
             let shown = entries.into_iter().map(|it| (it.id, it.label));
             shown.unzip::<_, _, Vec<_>, Vec<_>>()
         };
-        let (ids, labels) = shown(entries(&programs));
+        let (ids, labels) = shown(entries(&shop));
         assert_eq!(
             labels,
             [
@@ -262,7 +336,9 @@ mod tests {
         assert_eq!(ids[5], "example:shop/demo");
 
         // With only libraries there are still the commands, each for the whole workspace.
-        let args = entries(&[]).into_iter().map(|it| it.args.join(" "));
+        let args = entries(&workspace(&[]))
+            .into_iter()
+            .map(|it| it.args.join(" "));
         assert_eq!(
             args.collect::<Vec<_>>(),
             [
@@ -276,8 +352,25 @@ mod tests {
 
     #[test]
     fn what_is_not_metadata_is_an_error() {
-        assert!(programs("").is_err());
-        assert!(programs("{}").is_err());
-        assert_eq!(programs(&metadata(&[])), Ok(Vec::new()));
+        assert!(Workspace::parse("").is_err());
+        assert!(Workspace::parse("{}").is_err());
+    }
+
+    #[test]
+    fn the_targets_with_tests_are_those_in_the_folder() {
+        let targets = [
+            target("shop", "proc-macro", "proc-macro", ""),
+            target("buy", "test", "bin", ""),
+            target("demo", "example", "bin", "").replace("true", "false"),
+            target("far", "test", "bin", "").replace("/ws/", "/elsewhere/"),
+        ];
+        let workspace = workspace(&[package("shop", &targets)]);
+        let targets = workspace.test_targets(&workspace.packages()[0]);
+        let shown = targets.iter().map(|it| (it.id(), it.label(), &*it.file));
+        let expected = [
+            ("shop/lib/shop".into(), "shop (library)".into(), "shop.rs"),
+            ("shop/test/buy".into(), "buy (test)".into(), "buy.rs"),
+        ];
+        assert_eq!(shown.collect::<Vec<_>>(), expected);
     }
 }
