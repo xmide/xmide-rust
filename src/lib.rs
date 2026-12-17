@@ -36,7 +36,7 @@ fn look_for_programs(root: String) {
         cwd: Some(root.clone()),
         env: Vec::new(),
     };
-    match process::spawn(&options) {
+    match process::spawn_background(&options) {
         Ok(process) => discovery().started(process, root),
         Err(error) => {
             let answer = discovery().not_started(root, error);
@@ -47,13 +47,12 @@ fn look_for_programs(root: String) {
 
 /// Gives the IDE what can be run in a workspace, and tells the user what is wrong with it.
 fn give(answer: Answer) {
-    let labels = cargo::labels(&answer.programs);
-    let configurations = answer.programs.iter().zip(labels);
-    let configurations = configurations.map(|(program, label)| run::RunConfiguration {
-        id: program.id(),
-        label,
+    let entries = answer.entries.into_iter();
+    let configurations = entries.map(|entry| run::RunConfiguration {
+        id: entry.id,
+        label: entry.label,
         program: "cargo".into(),
-        args: program.run_args(),
+        args: entry.args,
         // The root, as without one.
         cwd: None,
         env: Vec::new(),

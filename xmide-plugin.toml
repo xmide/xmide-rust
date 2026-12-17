@@ -25,6 +25,6 @@ languages = ["rust"]
 projects = ["cargo"]
 program = "rust-analyzer"
 
-# The binaries and the examples of the workspace.
+# The binaries and the examples of the workspace, and the usual cargo commands.
 [contributes.run]
 projects = ["cargo"]

@@ -52,8 +52,7 @@ pub struct Program {
 }
 
 impl Program {
-    /// Its name among those of the workspace: the same for as long as it is the same.
-    pub fn id(&self) -> String {
+    fn id(&self) -> String {
         let kind = match self.kind {
             ProgramKind::Binary => "bin",
             ProgramKind::Example => "example",
@@ -62,7 +61,7 @@ impl Program {
     }
 
     /// The arguments for cargo to run it.
-    pub fn run_args(&self) -> Vec<String> {
+    fn run_args(&self) -> Vec<String> {
         let kind = match self.kind {
             ProgramKind::Binary => "--bin",
             ProgramKind::Example => "--example",
@@ -74,6 +73,49 @@ impl Program {
         }
         args.into_iter().map(str::to_owned).collect()
     }
+}
+
+/// What is run on the whole workspace: each command and its arguments. The first two only
+/// look, so they look at everything: the tests, the examples and the benchmarks too.
+const COMMANDS: [(&str, &[&str]); 4] = [
+    ("check", &["--workspace", "--all-targets"]),
+    ("clippy", &["--workspace", "--all-targets"]),
+    ("build", &["--workspace"]),
+    ("test", &["--workspace"]),
+];
+
+/// An entry of the list of what can be run: cargo with `args`, in the folder of the workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Its name among those of the workspace: the same for as long as it is the same.
+    pub id: String,
+    /// What the user reads.
+    pub label: String,
+    pub args: Vec<String>,
+}
+
+/// What can be run in a workspace with these `programs`, as [`programs`] gives them: its
+/// binaries, so that the first is what the IDE offers to run, the commands for all of it, and
+/// its examples, which may be many.
+pub fn entries(programs: &[Program]) -> Vec<Entry> {
+    let entries = programs.iter().zip(labels(programs));
+    let entries = entries.map(|(program, label)| Entry {
+        id: program.id(),
+        label,
+        args: program.run_args(),
+    });
+    let mut entries: Vec<_> = entries.collect();
+    let commands = COMMANDS.iter().map(|(command, options)| {
+        let args = std::iter::once(command).chain(*options);
+        Entry {
+            id: format!("cargo:{command}"),
+            label: format!("cargo {command}"),
+            args: args.map(|arg| (*arg).to_owned()).collect(),
+        }
+    });
+    let binaries = programs.partition_point(|it| it.kind == ProgramKind::Binary);
+    entries.splice(binaries..binaries, commands);
+    entries
 }
 
 /// The binaries of the workspace, then its examples, each in cargo's order.
@@ -108,7 +150,7 @@ pub fn programs(metadata: &str) -> Result<Vec<Program>, String> {
 
 /// What the user reads for each of `programs`: its name, and its crate if another has the
 /// same.
-pub fn labels(programs: &[Program]) -> Vec<String> {
+fn labels(programs: &[Program]) -> Vec<String> {
     let label = |program: &Program| {
         let same = |it: &&Program| (it.kind, &it.name) == (program.kind, &program.name);
         let name = match programs.iter().filter(same).count() {
@@ -189,6 +231,46 @@ mod tests {
         assert_eq!(
             labels(&programs),
             ["main of a", "shop", "main of b", "shop (example)"]
+        );
+    }
+
+    #[test]
+    fn the_commands_are_between_the_binaries_and_the_examples() {
+        let targets = [
+            target("shop", "bin", "bin", ""),
+            target("demo", "example", "bin", ""),
+        ];
+        let programs = programs(&metadata(&[package("shop", &targets)])).unwrap();
+        let shown = |entries: Vec<Entry>| {
+            let shown = entries.into_iter().map(|it| (it.id, it.label));
+            shown.unzip::<_, _, Vec<_>, Vec<_>>()
+        };
+        let (ids, labels) = shown(entries(&programs));
+        assert_eq!(
+            labels,
+            [
+                "shop",
+                "cargo check",
+                "cargo clippy",
+                "cargo build",
+                "cargo test",
+                "demo (example)",
+            ]
+        );
+        assert_eq!(ids[0], "bin:shop/shop");
+        assert_eq!(ids[1], "cargo:check");
+        assert_eq!(ids[5], "example:shop/demo");
+
+        // With only libraries there are still the commands, each for the whole workspace.
+        let args = entries(&[]).into_iter().map(|it| it.args.join(" "));
+        assert_eq!(
+            args.collect::<Vec<_>>(),
+            [
+                "check --workspace --all-targets",
+                "clippy --workspace --all-targets",
+                "build --workspace",
+                "test --workspace",
+            ]
         );
     }
 

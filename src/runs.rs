@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::cargo::{self, Program};
+use crate::cargo::{self, Entry};
 
 /// A cargo that is running.
 struct Question {
@@ -16,8 +16,8 @@ struct Question {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Answer {
     pub root: String,
-    /// What can be run there now: nothing if cargo could not say.
-    pub programs: Vec<Program>,
+    /// What can be run there now: nothing if cargo cannot read it.
+    pub entries: Vec<Entry>,
     /// What is wrong, if the user was not told yet.
     pub problem: Option<String>,
     /// Whether it has to be asked again: something changed after it had started.
@@ -73,22 +73,23 @@ impl Discovery {
     /// A process ended. `None` if it is none of these.
     pub fn ended(&mut self, process: u64, exit_code: Option<i32>) -> Option<Answer> {
         let question = self.running.remove(&process)?;
-        let programs = match exit_code {
-            Some(0) => cargo::programs(&String::from_utf8_lossy(&question.stdout)),
+        let entries = match exit_code {
+            Some(0) => cargo::programs(&String::from_utf8_lossy(&question.stdout))
+                .map(|programs| cargo::entries(&programs)),
             _ => {
                 let stderr = String::from_utf8_lossy(&question.stderr);
                 Err(reason(&stderr, &question.root))
             }
         };
-        Some(self.answer(question.root, programs))
+        Some(self.answer(question.root, entries))
     }
 
-    fn answer(&mut self, root: String, programs: Result<Vec<Program>, String>) -> Answer {
+    fn answer(&mut self, root: String, entries: Result<Vec<Entry>, String>) -> Answer {
         let again = self.again.remove(&root);
-        let (programs, problem) = match programs {
-            Ok(programs) => {
+        let (entries, problem) = match entries {
+            Ok(entries) => {
                 self.problems.remove(&root);
-                (programs, None)
+                (entries, None)
             }
             Err(error) => {
                 let told = self.problems.insert(root.clone(), error.clone());
@@ -97,7 +98,7 @@ impl Discovery {
         };
         Answer {
             root,
-            programs,
+            entries,
             problem,
             again,
         }
@@ -146,10 +147,10 @@ mod tests {
         assert_eq!(discovery.ended(8, Some(0)), None);
 
         let answer = discovery.ended(7, Some(0)).unwrap();
-        let ids: Vec<_> = answer.programs.iter().map(Program::id).collect();
+        let ids: Vec<_> = answer.entries.iter().map(|it| &*it.id).take(2).collect();
         assert_eq!(
             (&*answer.root, &*ids),
-            ("/shop", &["bin:shop/shop".into()][..])
+            ("/shop", &["bin:shop/shop", "cargo:check"][..])
         );
         assert_eq!((answer.problem, answer.again), (None, false));
         assert_eq!(discovery.ended(7, Some(0)), None);
@@ -207,7 +208,7 @@ mod tests {
             discovery.started(process, "/shop".into());
             discovery.printed(process, true, stderr.as_bytes());
             let answer = discovery.ended(process, Some(101)).unwrap();
-            assert_eq!(answer.programs, []);
+            assert_eq!(answer.entries, []);
             answer.problem
         };
         let stderr = "warning: unused key\nerror: invalid manifest\n\nCaused by:\n  a typo\n";
