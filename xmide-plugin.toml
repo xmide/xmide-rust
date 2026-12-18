@@ -47,6 +47,16 @@ echo 'or its Command Line Tools: xcode-select --install' >&2
 exit 127
 """]
 
+# What lldb-dap calls what a program is started with: a run configuration that is debugged
+# with it has these filled from its own, where it does not say them (decision-56).
+[contributes.debuggers.launch]
+program = "program"
+args = "args"
+cwd = "cwd"
+env = "env"
+# Texts written NAME=value: every lldb-dap takes those.
+env-format = "list"
+
 # The binaries and the examples of the workspace, and the usual cargo commands.
 [contributes.run]
 projects = ["cargo"]

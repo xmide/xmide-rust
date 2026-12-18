@@ -413,6 +413,12 @@ mod tests_of_the_manifest {
         // Only for what can be run: a Rust file is not debugged by itself.
         let adapter = debugger.adapter.as_ref().expect("an adapter");
         assert!(adapter.configurations.is_empty());
+        // What a run configuration is run with reaches the program it debugs.
+        let launch = &adapter.launch;
+        let named = [&launch.program, &launch.args, &launch.cwd, &launch.env];
+        let named = named.map(|name| name.as_deref().expect("a name"));
+        assert_eq!(named, ["program", "args", "cwd", "env"]);
+        assert!(launch.env_as_list);
         let [flag, script] = &adapter.args[..] else {
             panic!("a shell script");
         };

@@ -15,9 +15,30 @@ Debugging** (F5) for the one chosen beside the tabs: cargo builds it, and
 Breakpoints, stepping, the call stack and the variables are the IDE's; a `String`, a `Vec`
 and the like are shown as what they hold, by the scripts that come with Rust for lldb. A
 single test is debugged from its row in the Tests panel: cargo builds the tests of its
-crate, and lldb-dap runs that test alone, in the folder of the crate. Not yet: arguments
-for a program, the variables cargo sets for a test while it runs, and a workspace that
-builds for another machine than this one.
+crate, and lldb-dap runs that test alone, in the folder of the crate. Not yet: the
+variables cargo sets for a test while it runs, and a workspace that builds for another
+machine than this one.
+
+To debug a program with arguments, or with variables in its environment, write a run
+configuration of your own in `.xmide/run.toml` (**Run: Edit Run Configurations**, or the
+gear of the Run and Debug panel) that runs what cargo built:
+
+```toml
+[[run]]
+name = "Shop on 8080"
+program = "target/debug/shop"
+args = ["--port", "8080"]
+env = { LOG = "debug" }
+
+[run.debug]
+debugger = "lldb"
+build = { program = "cargo", args = ["build", "--bin", "shop"] }
+```
+
+Debug builds it and starts it under lldb-dap with those arguments, in that environment, in
+the folder of the project; Run starts what was last built. If the configuration runs
+`cargo run` instead, its arguments are cargo's: name the program and its own arguments
+under `[run.debug]`, as `arguments = { program = "${root}/target/debug/shop", args = [] }`.
 
 The Crates panel looks for crates on crates.io and adds one to a package. Type what to
 look for and press Search: `cargo search` gives up to 20 crates, each with its latest
