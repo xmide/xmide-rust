@@ -51,6 +51,12 @@ exit 127
 [contributes.run]
 projects = ["cargo"]
 
+# Looking for crates with `cargo search` and adding one to a package with `cargo add`.
+[[contributes.views]]
+id = "crates"
+title = "Crates"
+location = "side-panel"
+
 # The tests of the workspace, by crate and module.
 [contributes.tests]
 projects = ["cargo"]

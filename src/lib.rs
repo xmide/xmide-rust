@@ -6,6 +6,7 @@
 //! some.
 
 mod cargo;
+mod crates;
 mod runs;
 mod source;
 mod test_debug;
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use xm_plugin_api::guest::{
     self, MessageLevel, NotificationId, Plugin, decorations, editor, files, process, run, tests,
-    view::{Event, Node, NodeKind, Tree},
+    view::{Event, Node, NodeKind, Patch, Tree},
 };
 
 use cargo::Workspace;
@@ -34,6 +35,19 @@ static DISCOVERY: LazyLock<Mutex<Discovery>> = LazyLock::new(Mutex::default);
 
 fn discovery() -> MutexGuard<'static, Discovery> {
     DISCOVERY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The crates browser, which is one for all the windows.
+static BROWSER: LazyLock<Mutex<crates::Browser>> = LazyLock::new(Mutex::default);
+
+fn browser() -> MutexGuard<'static, crates::Browser> {
+    BROWSER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Shows the crates browser as it is now, where it is shown.
+fn show_browser() {
+    let tree = browser().tree();
+    guest::update_view(crates::VIEW, &[Patch::SetTree(tree)]);
 }
 
 /// What was found in the files of each workspace, by its root.
@@ -114,6 +128,12 @@ fn give(answer: Answer) {
         debug: entry.debug.map(|it| debug_part(&answer.root, it)),
     });
     run::set_configurations(&answer.root, &configurations.collect::<Vec<_>>());
+    if let Some(workspace) = &answer.workspace {
+        // Crates are added to one of its packages.
+        let names = workspace.packages().iter().map(|it| it.name.clone());
+        browser().set_packages(&answer.root, names.collect());
+        show_browser();
+    }
     if let Some(problem) = answer.problem {
         let root = Path::new(&answer.root);
         let name = root.file_name().unwrap_or(root.as_os_str());
@@ -194,11 +214,35 @@ impl Plugin for Rust {
         Err(format!("unknown command: {id}"))
     }
 
-    fn render_view(_view_id: String) -> Tree {
-        empty_tree()
+    fn render_view(view_id: String) -> Tree {
+        match view_id.as_str() {
+            crates::VIEW => browser().tree(),
+            _ => empty_tree(),
+        }
     }
 
-    fn handle_event(_view_id: String, _event: Event) {}
+    fn handle_event(view_id: String, event: Event) {
+        if view_id != crates::VIEW {
+            return;
+        }
+        let cargo = browser().handle(&event);
+        if let Some(cargo) = cargo {
+            let options = process::SpawnOptions {
+                program: "cargo".into(),
+                args: cargo.args,
+                cwd: cargo.cwd,
+                env: Vec::new(),
+            };
+            match process::spawn_background(&options) {
+                Ok(process) => browser().started(process),
+                Err(error) => browser().not_started(&error),
+            }
+        }
+        // What was typed is the IDE's to show: the rest may have changed.
+        if !matches!(event, Event::InputChanged(_)) {
+            show_browser();
+        }
+    }
 
     fn open_editor(_editor_id: String, _: editor::InstanceId, _path: String) -> Tree {
         empty_tree()
@@ -259,11 +303,15 @@ impl Plugin for Rust {
     ) {
         let is_stderr = matches!(output, process::OutputStream::Stderr);
         discovery().printed(process, is_stderr, &bytes);
+        browser().printed(process, is_stderr, &bytes);
         test_runs::printed(process, is_stderr, &bytes);
     }
 
     fn handle_process_exit(process: process::ProcessId, exit_code: Option<i32>) {
         test_runs::ended(process, exit_code);
+        if browser().ended(process, exit_code) {
+            show_browser();
+        }
         let answer = discovery().ended(process, exit_code);
         if let Some(answer) = answer {
             give(answer);
@@ -300,6 +348,19 @@ mod tests_of_the_manifest {
         assert_eq!(server.projects, ["cargo"]);
         // Without it the IDE refuses to start a server, or cargo for the plugin.
         assert_eq!(manifest.capabilities, [Capability::Process]);
+    }
+
+    #[test]
+    fn the_crates_browser_is_a_side_panel() {
+        let manifest = manifest();
+        let [view] = &manifest.views[..] else {
+            panic!("one view");
+        };
+        assert_eq!(
+            (view.id.as_str(), view.title.as_str()),
+            (crate::crates::VIEW, "Crates")
+        );
+        assert_eq!(view.location, xm_plugin_api::ViewLocation::SidePanel);
     }
 
     #[test]
