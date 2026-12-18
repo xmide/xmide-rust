@@ -340,6 +340,21 @@ mod tests_of_the_manifest {
     }
 
     #[test]
+    fn the_icons_are_the_logo_in_a_colour_for_each_kind_of_theme() {
+        let manifest = manifest();
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |icon: Option<std::path::PathBuf>| {
+            let icon = folder.join(icon.expect("an icon"));
+            std::fs::read_to_string(&icon).unwrap_or_else(|error| panic!("{icon:?}: {error}"))
+        };
+        let (light, dark) = (read(manifest.icon), read(manifest.icon_dark));
+        // The same drawing: only its one colour is another.
+        assert!(light.starts_with("<svg ") && light.contains("fill=\"#000\""));
+        assert_ne!(light, dark);
+        assert_eq!(light.replace("fill=\"#000\"", "fill=\"#f2f2f2\""), dark);
+    }
+
+    #[test]
     fn the_component_is_where_cargo_puts_it() {
         let manifest = manifest();
         let built = format!("{}.wasm", env!("CARGO_PKG_NAME").replace('-', "_"));

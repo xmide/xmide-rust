@@ -56,3 +56,14 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+## The logo
+
+The plugin's icon (`icon.svg`, and `icon-dark.svg` for dark themes) is the Rust logo. The Rust
+and Cargo logos are owned by the [Rust Foundation](https://rustfoundation.org) and distributed
+under the [Creative Commons Attribution 4.0 licence](https://creativecommons.org/licenses/by/4.0/);
+their use is also governed by the Foundation's
+[trademark policy](https://rustfoundation.org/policy/rust-trademark-policy/). `icon.svg` is
+the logo unchanged; in `icon-dark.svg` only its colour was changed, from black to a light
+grey. The logo is here to say that the plugin is for Rust code. This plugin is not made,
+endorsed or supported by the Rust Project or the Rust Foundation.

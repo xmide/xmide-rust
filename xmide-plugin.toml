@@ -2,6 +2,10 @@ id = "xmide.rust"
 name = "Rust"
 version = "0.1.0"
 api_version = "0.1"
+# The Rust logo, as it is for light themes and in a light colour for dark ones: see README.md
+# for whose it is.
+icon = "icon.svg"
+icon_dark = "icon-dark.svg"
 # Where `cargo build --target wasm32-wasip2 --release` puts the component, so this folder
 # can be installed as it is.
 entry = "target/wasm32-wasip2/release/xmide_rust.wasm"
