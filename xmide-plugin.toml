@@ -5,7 +5,8 @@ api_version = "0.1"
 # Where `cargo build --target wasm32-wasip2 --release` puts the component, so this folder
 # can be installed as it is.
 entry = "target/wasm32-wasip2/release/xmide_rust.wasm"
-# The IDE runs rust-analyzer for it, and the plugin asks cargo about the workspace.
+# The IDE runs rust-analyzer and the debugger for it, and the plugin asks cargo about the
+# workspace.
 capabilities = ["process"]
 
 [[contributes.languages]]
@@ -24,6 +25,21 @@ id = "rust-analyzer"
 languages = ["rust"]
 projects = ["cargo"]
 program = "rust-analyzer"
+
+# The binaries and the examples of a workspace are debugged with lldb-dap, which comes with
+# LLVM and with Xcode. A shell finds it: in PATH, or among Xcode's tools, which are not
+# there. Without configurations of its own: a Rust file is not debugged by itself.
+[[contributes.debuggers]]
+id = "lldb"
+languages = ["rust"]
+program = "sh"
+args = ["-c", """
+command -v lldb-dap >/dev/null 2>&1 && exec lldb-dap
+command -v xcrun >/dev/null 2>&1 && xcrun -f lldb-dap >/dev/null 2>&1 && exec xcrun lldb-dap
+echo 'lldb-dap was not found. It comes with LLVM, and on macOS with Xcode' >&2
+echo 'or its Command Line Tools: xcode-select --install' >&2
+exit 127
+"""]
 
 # The binaries and the examples of the workspace, and the usual cargo commands.
 [contributes.run]

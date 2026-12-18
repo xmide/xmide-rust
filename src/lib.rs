@@ -110,7 +110,7 @@ fn give(answer: Answer) {
         // The root, as without one.
         cwd: None,
         env: Vec::new(),
-        debug: None,
+        debug: entry.debug.map(|it| debug_part(&answer.root, it)),
     });
     run::set_configurations(&answer.root, &configurations.collect::<Vec<_>>());
     if let Some(problem) = answer.problem {
@@ -123,6 +123,44 @@ fn give(answer: Answer) {
     let is_done = workspace.is_none_or(|workspace| give_tests(&answer.root, workspace));
     if answer.again || !is_done {
         look(answer.root, &[Subject::Runs, Subject::Tests]);
+    }
+}
+
+/// The debugger of the manifest.
+const DEBUGGER: &str = "lldb";
+
+/// What lldb is told before it loads the program, so that it shows a `String`, a `Vec`
+/// and the like as what they hold: the scripts that come with Rust for it, of the toolchain
+/// of the project, as `rust-lldb` loads them. The older ones need the second file too. Where
+/// there is none nothing is said, and the values are shown as they are made.
+const LOAD_FORMATTERS: &str = concat!(
+    "script import os, subprocess; ",
+    "_xm = subprocess.run(['rustc', '--print', 'sysroot'], capture_output=True, text=True)",
+    ".stdout.strip() + '/lib/rustlib/etc/'; ",
+    "_ = os.path.exists(_xm + 'lldb_lookup.py') and lldb.debugger.HandleCommand(",
+    "'command script import \"' + _xm + 'lldb_lookup.py\"'); ",
+    "_ = os.path.exists(_xm + 'lldb_commands') and lldb.debugger.HandleCommand(",
+    "'command source -s true \"' + _xm + 'lldb_commands\"')",
+);
+
+/// How a program of the workspace at `root` is debugged: cargo builds it, and lldb is
+/// given the file that leaves, to run in the root, as `cargo run` does.
+fn debug_part(root: &str, debugged: cargo::Debugged) -> run::RunDebug {
+    let arguments = serde_json::json!({
+        "program": debugged.file,
+        "cwd": root,
+        "initCommands": [LOAD_FORMATTERS],
+    });
+    run::RunDebug {
+        debugger: DEBUGGER.into(),
+        request: run::DebugRequest::Launch,
+        arguments: arguments.to_string(),
+        build: Some(run::BuildStep {
+            program: "cargo".into(),
+            args: debugged.build_args,
+            cwd: None,
+            env: Vec::new(),
+        }),
     }
 }
 
@@ -262,6 +300,43 @@ mod tests_of_the_manifest {
         assert!(!project.marks("Cargo.toml"));
         assert_eq!(manifest.run.expect("runs").projects, ["cargo"]);
         assert_eq!(manifest.tests.expect("tests").projects, ["cargo"]);
+    }
+
+    #[test]
+    fn a_program_is_built_by_cargo_and_given_to_lldb_in_the_root() {
+        let debugged = crate::cargo::Debugged {
+            build_args: vec!["build".into(), "--bin".into(), "shop".into()],
+            file: "/ws/target/debug/shop".into(),
+        };
+        let part = super::debug_part("/ws", debugged);
+        assert_eq!(part.debugger, "lldb");
+        let build = part.build.expect("built first");
+        assert_eq!((build.program.as_str(), build.cwd), ("cargo", None));
+        assert_eq!(build.args, ["build", "--bin", "shop"]);
+        // What the IDE takes: a JSON object, in lldb-dap's terms.
+        let arguments: serde_json::Value = serde_json::from_str(&part.arguments).unwrap();
+        assert_eq!(arguments["program"], "/ws/target/debug/shop");
+        assert_eq!(arguments["cwd"], "/ws");
+        let commands = arguments["initCommands"].as_array().unwrap();
+        assert!(commands[0].as_str().unwrap().contains("lldb_lookup.py"));
+    }
+
+    #[test]
+    fn the_debugger_is_the_one_the_programs_name() {
+        let manifest = manifest();
+        let [debugger] = &manifest.debuggers[..] else {
+            panic!("one debugger");
+        };
+        assert_eq!(debugger.id, super::DEBUGGER);
+        assert_eq!(debugger.languages, ["rust"]);
+        // Only for what can be run: a Rust file is not debugged by itself.
+        let adapter = debugger.adapter.as_ref().expect("an adapter");
+        assert!(adapter.configurations.is_empty());
+        let [flag, script] = &adapter.args[..] else {
+            panic!("a shell script");
+        };
+        assert_eq!((adapter.program.as_str(), flag.as_str()), ("sh", "-c"));
+        assert!(script.contains("exec lldb-dap") && script.contains("exec xcrun lldb-dap"));
     }
 
     #[test]

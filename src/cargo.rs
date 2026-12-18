@@ -19,6 +19,8 @@ pub const METADATA_ARGS: [&str; 6] = [
 pub struct Workspace {
     /// Its folder, as cargo writes it in the paths of the targets.
     workspace_root: String,
+    /// Where cargo leaves what it builds.
+    target_directory: String,
     packages: Vec<Package>,
 }
 
@@ -199,6 +201,23 @@ impl Program {
         }
         args.into_iter().map(str::to_owned).collect()
     }
+
+    /// The arguments for cargo to build it and no more: what `run` does first.
+    fn build_args(&self) -> Vec<String> {
+        let mut args = self.run_args();
+        args[0] = "build".into();
+        args
+    }
+
+    /// Where that build leaves it, in the folder `target` of the workspace. Not so for a
+    /// workspace that builds for another machine than this one, which is not looked for.
+    fn file(&self, target: &str) -> String {
+        let folder = match self.kind {
+            ProgramKind::Binary => "debug",
+            ProgramKind::Example => "debug/examples",
+        };
+        format!("{target}/{folder}/{}", self.name)
+    }
 }
 
 /// What is run on the whole workspace: each command and its arguments. The first two only
@@ -218,6 +237,15 @@ pub struct Entry {
     /// What the user reads.
     pub label: String,
     pub args: Vec<String>,
+    /// For a program, how it is debugged.
+    pub debug: Option<Debugged>,
+}
+
+/// How a program is debugged: built by cargo with `build_args`, which leaves it in `file`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Debugged {
+    pub build_args: Vec<String>,
+    pub file: String,
 }
 
 /// What can be run in a workspace: its binaries, so that the first is what the IDE offers to
@@ -229,6 +257,10 @@ pub fn entries(workspace: &Workspace) -> Vec<Entry> {
         id: program.id(),
         label,
         args: program.run_args(),
+        debug: Some(Debugged {
+            build_args: program.build_args(),
+            file: program.file(&workspace.target_directory),
+        }),
     });
     let mut entries: Vec<_> = entries.collect();
     let commands = COMMANDS.iter().map(|(command, options)| {
@@ -237,6 +269,7 @@ pub fn entries(workspace: &Workspace) -> Vec<Entry> {
             id: format!("cargo:{command}"),
             label: format!("cargo {command}"),
             args: args.map(|arg| (*arg).to_owned()).collect(),
+            debug: None,
         }
     });
     let binaries = programs.partition_point(|it| it.kind == ProgramKind::Binary);
@@ -305,7 +338,10 @@ mod tests {
 
     fn workspace(packages: &[String]) -> Workspace {
         let packages = packages.join(",");
-        let metadata = format!(r#"{{"packages": [{packages}], "workspace_root": "/ws"}}"#);
+        let metadata = format!(
+            r#"{{"packages": [{packages}], "workspace_root": "/ws",
+                "target_directory": "/ws/target"}}"#
+        );
         Workspace::parse(&metadata).unwrap()
     }
 
@@ -324,6 +360,7 @@ mod tests {
         );
         let features = r#", "required-features": ["cli", "color"]"#;
         let tools = package("tools", &[target("import", "bin", "bin", features)]);
+        let (shop_again, tools_again) = (shop.clone(), tools.clone());
         let programs = programs(&workspace(&[shop, tools]));
 
         let ids: Vec<_> = programs.iter().map(Program::id).collect();
@@ -340,6 +377,32 @@ mod tests {
                 "run --package shop --example demo",
             ]
         );
+
+        // Debugged, each is built alone, and is where cargo leaves it.
+        let entries = entries(&workspace(&[shop_again, tools_again]));
+        let debugged = entries.iter().filter_map(|it| it.debug.as_ref());
+        let debugged: Vec<_> = debugged
+            .map(|it| (it.build_args.join(" "), it.file.as_str()))
+            .collect();
+        assert_eq!(
+            debugged,
+            [
+                (
+                    "build --package shop --bin shop".into(),
+                    "/ws/target/debug/shop"
+                ),
+                (
+                    "build --package tools --bin import --features cli,color".into(),
+                    "/ws/target/debug/import"
+                ),
+                (
+                    "build --package shop --example demo".into(),
+                    "/ws/target/debug/examples/demo"
+                ),
+            ]
+        );
+        // The commands for all of it are not programs.
+        assert_eq!(entries.iter().filter(|it| it.debug.is_none()).count(), 4);
     }
 
     #[test]

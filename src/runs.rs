@@ -146,7 +146,7 @@ mod tests {
     use super::*;
 
     const SHOP: &[u8] =
-        br#"{"workspace_root": "/shop", "packages": [{"name": "shop", "targets": []}]}"#;
+        br#"{"workspace_root": "/shop", "target_directory": "/t", "packages": [{"name": "shop", "targets": []}]}"#;
 
     #[test]
     fn what_cargo_prints_in_pieces_is_read_when_it_ends() {

@@ -292,7 +292,7 @@ fn join(folder: &str, path: &str) -> String {
 mod tests {
     use super::*;
 
-    const METADATA: &str = r#"{"workspace_root": "/ws", "packages": [
+    const METADATA: &str = r#"{"workspace_root": "/ws", "target_directory": "/ws/target", "packages": [
         {"name": "shop", "targets": [
             {"name": "shop", "kind": ["lib"], "crate_types": ["lib"],
              "src_path": "/ws/shop/src/lib.rs", "test": true},
