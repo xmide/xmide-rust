@@ -309,8 +309,10 @@ mod tests_of_the_manifest {
             panic!("one kind of project");
         };
         assert!(project.marks("Cargo.lock"));
-        // Each crate of a workspace has one.
-        assert!(!project.marks("Cargo.toml"));
+        // Each crate of a workspace has one: it marks only a folder that is in no project,
+        // which a workspace without a Cargo.lock is.
+        assert!(!project.marks("Cargo.toml") && project.marks_outside("Cargo.toml"));
+        assert!(!project.marks_outside("Cargo.lock"));
         assert_eq!(manifest.run.expect("runs").projects, ["cargo"]);
         let tests = manifest.tests.expect("tests");
         // And one of them can be debugged.

@@ -21,8 +21,9 @@ builds for another machine than this one.
 
 A folder is a Rust project if it has a `Cargo.lock`, which is the top of a workspace or a
 crate on its own. All the crates of a workspace share one rust-analyzer. A project that was
-never built has no `Cargo.lock` yet, and the IDE does not see one that git ignores: run
-`cargo generate-lockfile` in it, or take it out of `.gitignore`.
+never built has no `Cargo.lock` yet, and the IDE does not see one that git ignores: there
+the outermost folder with a `Cargo.toml` is the project. Not found: a crate kept out of the
+workspace it is inside, unless it has a `Cargo.lock` of its own that the IDE sees.
 
 ## What it needs
 

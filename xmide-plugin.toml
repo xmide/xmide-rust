@@ -19,10 +19,12 @@ patterns = ["*.rs"]
 
 # Cargo.lock and not Cargo.toml: each crate of a workspace has a Cargo.toml, and only the
 # workspace has a Cargo.lock. A file belongs to the nearest root, so this way the crates of
-# a workspace share one rust-analyzer.
+# a workspace share one rust-analyzer. One never built has no Cargo.lock, and the IDE does
+# not see one that git ignores: there the outermost Cargo.toml is the project.
 [[contributes.projects]]
 id = "cargo"
 markers = ["Cargo.lock"]
+outer-markers = ["Cargo.toml"]
 
 [[contributes.language-servers]]
 id = "rust-analyzer"
