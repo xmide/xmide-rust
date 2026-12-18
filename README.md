@@ -13,9 +13,11 @@ The binaries and the examples can also be debugged, with the bug beside each or 
 Debugging** (F5) for the one chosen beside the tabs: cargo builds it, and
 [lldb-dap](https://lldb.llvm.org/use/lldbdap.html) runs it, in the folder of the project.
 Breakpoints, stepping, the call stack and the variables are the IDE's; a `String`, a `Vec`
-and the like are shown as what they hold, by the scripts that come with Rust for lldb. Not
-yet: a single test, arguments for the program, and a workspace that builds for another
-machine than this one.
+and the like are shown as what they hold, by the scripts that come with Rust for lldb. A
+single test is debugged from its row in the Tests panel: cargo builds the tests of its
+crate, and lldb-dap runs that test alone, in the folder of the crate. Not yet: arguments
+for a program, the variables cargo sets for a test while it runs, and a workspace that
+builds for another machine than this one.
 
 A folder is a Rust project if it has a `Cargo.lock`, which is the top of a workspace or a
 crate on its own. All the crates of a workspace share one rust-analyzer. A project that was

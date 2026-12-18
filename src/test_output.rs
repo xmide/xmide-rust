@@ -445,11 +445,11 @@ fn test_of(line: &str) -> Option<(&str, TestState, Option<&str>)> {
 
 /// Bytes that arrive cut anywhere, as lines.
 #[derive(Default)]
-struct Lines(Vec<u8>);
+pub struct Lines(Vec<u8>);
 
 impl Lines {
     /// The lines that `bytes` end, without their ends.
-    fn add(&mut self, bytes: &[u8]) -> Vec<String> {
+    pub fn add(&mut self, bytes: &[u8]) -> Vec<String> {
         self.0.extend_from_slice(bytes);
         let Some(end) = self.0.iter().rposition(|byte| *byte == b'\n') else {
             return Vec::new();

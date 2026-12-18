@@ -52,3 +52,5 @@ projects = ["cargo"]
 # The tests of the workspace, by crate and module.
 [contributes.tests]
 projects = ["cargo"]
+# One at a time, with the debugger above.
+debug = true

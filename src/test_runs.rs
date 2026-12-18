@@ -6,7 +6,9 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use xm_plugin_api::guest::process::{self, ProcessId};
 use xm_plugin_api::guest::tests::{self, RunId, TestItem, TestState};
+use xm_plugin_api::guest::{self, MessageLevel};
 
+use crate::test_debug::Build;
 use crate::test_output::{self, Command, Event, Reader};
 
 #[derive(Default)]
@@ -22,8 +24,15 @@ struct Run {
     root: String,
     /// What is left to run.
     commands: VecDeque<Command>,
-    reader: Reader,
+    reading: Reading,
     is_cancelled: bool,
+}
+
+/// What the cargo of a run is for, and what reads what it prints.
+enum Reading {
+    Tests(Reader),
+    /// The program of a test is built, to be debugged.
+    Debug(Build),
 }
 
 static RUNS: LazyLock<Mutex<Runs>> = LazyLock::new(Mutex::default);
@@ -70,7 +79,7 @@ fn start_next(id: RunId, root: String, mut commands: VecDeque<Command>) {
                     id,
                     root,
                     commands,
-                    reader,
+                    reading: Reading::Tests(reader),
                     is_cancelled: false,
                 };
                 runs().going.insert(process, run);
@@ -103,19 +112,72 @@ pub fn cancel(id: RunId) {
 /// A process printed something. Nothing, if it is not of a run.
 pub fn printed(process: ProcessId, is_stderr: bool, bytes: &[u8]) {
     if let Some(run) = runs().going.get_mut(&process) {
-        tell(run.id, run.reader.printed(is_stderr, bytes));
+        match &mut run.reading {
+            Reading::Tests(reader) => tell(run.id, reader.printed(is_stderr, bytes)),
+            Reading::Debug(build) => tests::output(run.id, &build.printed(is_stderr, bytes)),
+        }
     }
 }
 
 /// A process ended. Nothing, if it is not of a run.
 pub fn ended(process: ProcessId, exit_code: Option<i32>) {
-    let Some(mut run) = runs().going.remove(&process) else {
+    let Some(run) = runs().going.remove(&process) else {
         return;
     };
     if run.is_cancelled {
         tests::finish(run.id);
         return;
     }
-    tell(run.id, run.reader.ended(exit_code));
-    start_next(run.id, run.root, run.commands);
+    match run.reading {
+        Reading::Tests(mut reader) => {
+            tell(run.id, reader.ended(exit_code));
+            start_next(run.id, run.root, run.commands);
+        }
+        Reading::Debug(build) => {
+            match build.ended(exit_code) {
+                Ok(program) => {
+                    let how = crate::launch(&program.file, &program.args, &program.cwd);
+                    tests::debug(run.id, &how);
+                }
+                Err(refusal) => not_debugged(&refusal),
+            }
+            tests::finish(run.id);
+        }
+    }
+}
+
+/// The IDE asks to have the test with the id `test` debugged: cargo builds its program,
+/// and when it has, the IDE is told what to debug.
+pub fn debug(id: RunId, root: String, test: &str) {
+    let Some((args, build)) = Build::of(test) else {
+        return tests::finish(id);
+    };
+    let options = process::SpawnOptions {
+        program: "cargo".into(),
+        args,
+        cwd: Some(root.clone()),
+        env: Vec::new(),
+    };
+    match process::spawn_background(&options) {
+        Ok(process) => {
+            let run = Run {
+                id,
+                root,
+                commands: VecDeque::new(),
+                reading: Reading::Debug(build),
+                is_cancelled: false,
+            };
+            runs().going.insert(process, run);
+        }
+        Err(error) => {
+            not_debugged(&format!("Cargo could not be started: {error}"));
+            tests::finish(id);
+        }
+    }
+}
+
+/// Tells the user why nothing is debugged. Why it was not built is in the output of the run.
+fn not_debugged(refusal: &str) {
+    let text = format!("{refusal}. The output of the tests may say why.");
+    guest::show_message(MessageLevel::Error, &text);
 }

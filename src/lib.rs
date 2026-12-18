@@ -8,6 +8,7 @@
 mod cargo;
 mod runs;
 mod source;
+mod test_debug;
 mod test_items;
 mod test_output;
 mod test_runs;
@@ -146,21 +147,29 @@ const LOAD_FORMATTERS: &str = concat!(
 /// How a program of the workspace at `root` is debugged: cargo builds it, and lldb is
 /// given the file that leaves, to run in the root, as `cargo run` does.
 fn debug_part(root: &str, debugged: cargo::Debugged) -> run::RunDebug {
+    let mut part = launch(&debugged.file, &[], root);
+    part.build = Some(run::BuildStep {
+        program: "cargo".into(),
+        args: debugged.build_args,
+        cwd: None,
+        env: Vec::new(),
+    });
+    part
+}
+
+/// What lldb is told to start `program`, which is there, with `args` in the folder `cwd`.
+fn launch(program: &str, args: &[String], cwd: &str) -> run::RunDebug {
     let arguments = serde_json::json!({
-        "program": debugged.file,
-        "cwd": root,
+        "program": program,
+        "args": args,
+        "cwd": cwd,
         "initCommands": [LOAD_FORMATTERS],
     });
     run::RunDebug {
         debugger: DEBUGGER.into(),
         request: run::DebugRequest::Launch,
         arguments: arguments.to_string(),
-        build: Some(run::BuildStep {
-            program: "cargo".into(),
-            args: debugged.build_args,
-            cwd: None,
-            env: Vec::new(),
-        }),
+        build: None,
     }
 }
 
@@ -227,6 +236,10 @@ impl Plugin for Rust {
 
     fn run_tests(run: tests::RunId, root: String, tests: Vec<String>) {
         test_runs::start(run, root, &tests);
+    }
+
+    fn debug_test(run: tests::RunId, root: String, test: String) {
+        test_runs::debug(run, root, &test);
     }
 
     fn cancel_test_run(run: tests::RunId) {
@@ -299,7 +312,12 @@ mod tests_of_the_manifest {
         // Each crate of a workspace has one.
         assert!(!project.marks("Cargo.toml"));
         assert_eq!(manifest.run.expect("runs").projects, ["cargo"]);
-        assert_eq!(manifest.tests.expect("tests").projects, ["cargo"]);
+        let tests = manifest.tests.expect("tests");
+        // And one of them can be debugged.
+        assert_eq!(
+            (&tests.projects[..], tests.debug),
+            (&["cargo".to_owned()][..], true)
+        );
     }
 
     #[test]

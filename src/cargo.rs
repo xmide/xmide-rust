@@ -93,6 +93,12 @@ fn target_kind(kinds: &[String]) -> &'static str {
 /// name of its file: from a line of `cargo test --message-format json`. `None` if it says
 /// something else.
 pub fn test_program(line: &str) -> Option<(String, String)> {
+    let (target, program) = test_executable(line)?;
+    Some((target, file_name(&program).to_owned()))
+}
+
+/// As [`test_program`], with the whole path of the file.
+pub fn test_executable(line: &str) -> Option<(String, String)> {
     #[derive(Deserialize)]
     struct Artifact {
         package_id: String,
@@ -123,7 +129,7 @@ pub fn test_program(line: &str) -> Option<(String, String)> {
         name: &artifact.target.name,
         file: String::new(),
     };
-    Some((target.id(), file_name(&program).to_owned()))
+    Some((target.id(), program))
 }
 
 /// The last part of a path.
