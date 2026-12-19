@@ -244,6 +244,15 @@ impl Plugin for Rust {
         asked(root, Subject::Runs);
     }
 
+    fn handle_project_closed(root: String, _project: String) {
+        discovery().forget(&root);
+        let mut sources = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
+        sources.remove(&root);
+        test_runs::forget(&root);
+        browser().forget(&root);
+        show_browser();
+    }
+
     fn handle_process_output(
         process: process::ProcessId,
         output: process::OutputStream,

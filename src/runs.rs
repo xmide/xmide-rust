@@ -99,6 +99,14 @@ impl Discovery {
         Some(self.answer(question.root, workspace))
     }
 
+    /// The workspace at `root` is not open any more. What a cargo that is still running says
+    /// of it is nobody's: if the workspace comes back, another one is started.
+    pub fn forget(&mut self, root: &str) {
+        self.running.retain(|_, question| question.root != root);
+        self.again.remove(root);
+        self.problems.remove(root);
+    }
+
     fn answer(&mut self, root: String, workspace: Result<Workspace, String>) -> Answer {
         let again = self.again.remove(&root);
         let (workspace, problem) = match workspace {
@@ -200,6 +208,36 @@ mod tests {
         discovery.ask("/a", Subject::Runs);
         discovery.ask("/a", Subject::Tests);
         assert!(discovery.ended(2, Some(0)).unwrap().again);
+    }
+
+    #[test]
+    fn a_workspace_that_is_closed_is_forgotten() {
+        let mut discovery = Discovery::default();
+        discovery.started(1, "/shop".into(), &[Subject::Runs]);
+        discovery.started(2, "/other".into(), &[Subject::Runs]);
+        discovery.ask("/shop", Subject::Runs);
+        discovery.forget("/shop");
+        // It comes back while the first cargo runs: that one is not waited for, nor heard.
+        assert!(discovery.ask("/shop", Subject::Runs));
+        discovery.started(3, "/shop".into(), &[Subject::Runs]);
+        discovery.printed(1, true, b"error: no such folder");
+        assert_eq!(discovery.ended(1, Some(101)), None);
+        discovery.printed(3, true, b"error: a typo");
+        let answer = discovery.ended(3, Some(101)).unwrap();
+        assert_eq!(
+            (answer.problem.as_deref(), answer.again),
+            (Some("a typo"), false)
+        );
+        assert!(discovery.ended(2, Some(0)).is_some());
+
+        // The user is told again what is wrong with it.
+        discovery.forget("/shop");
+        assert!(
+            discovery
+                .not_started("/shop".into(), "a typo".into())
+                .problem
+                .is_some()
+        );
     }
 
     #[test]

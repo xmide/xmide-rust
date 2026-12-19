@@ -48,7 +48,9 @@ several packages, a click on that name takes the next. With several projects in 
 it says which one the package is in, and Next package takes the next. What cargo says when it
 fails (no network, no such crate) is shown in the panel. Cargo knows no more of a crate here:
 for its features and older versions, see crates.io. The panel is there only while the open
-folder has a Rust project, in it or in a folder inside.
+folder has a Rust project, in it or in a folder inside. It offers the packages of the projects
+that are open in any window: a project that is closed takes its packages with it, and its runs
+of tests are stopped.
 
 A folder is a Rust project if it has a `Cargo.lock`, which is the top of a workspace or a
 crate on its own. All the crates of a workspace share one rust-analyzer. A project that was

@@ -157,6 +157,18 @@ impl Browser {
     /// one of them.
     pub fn set_packages(&mut self, root: &str, packages: Vec<String>) {
         self.packages.insert(root.to_owned(), packages);
+        self.keep_a_target();
+    }
+
+    /// The workspace at `root` is not open any more: nothing is added to its packages. A
+    /// cargo that is adding a crate there goes on, and how it went is said.
+    pub fn forget(&mut self, root: &str) {
+        self.packages.remove(root);
+        self.keep_a_target();
+    }
+
+    /// If the chosen package is gone, or there is none, the first one is.
+    fn keep_a_target(&mut self) {
         let targets = self.targets();
         if !self.target.as_ref().is_some_and(|it| targets.contains(it)) {
             self.target = targets.into_iter().next();
@@ -611,6 +623,22 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         // A package that is gone is not the chosen one any more.
         browser.set_packages("/other", Vec::new());
         assert_eq!(shown(&browser)[2], "Add to: shop");
+        // As when its project is closed. One that is not the chosen one's changes nothing.
+        browser.set_packages("/other", vec!["api".into()]);
+        browser.forget("/other");
+        assert_eq!(shown(&browser)[2], "Add to: shop");
+        browser.set_packages("/other", vec!["api".into()]);
+        browser.forget("/ws");
+        assert_eq!(shown(&browser)[2], "Add to: api");
+        // The last one, while a crate is added to it.
+        browser.handle(&Event::Click(add)).expect("an add");
+        browser.started(5);
+        browser.forget("/other");
+        let none = "Open a Cargo project to add crates to it.";
+        assert_eq!(shown(&browser)[2], none);
+        assert!(browser.ended(5, Some(0)));
+        assert_eq!(shown(&browser)[3], "Added serde_json to api");
+        assert_eq!(browser.handle(&Event::Click(add)), None);
         // What is not a button of a crate that is listed does nothing.
         assert_eq!(browser.handle(&Event::Click(FIRST + 1)), None);
         assert_eq!(browser.handle(&Event::Click(FIRST + 40 * EACH + 4)), None);

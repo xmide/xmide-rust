@@ -19,6 +19,20 @@ struct Runs {
     going: HashMap<ProcessId, Run>,
 }
 
+impl Runs {
+    /// The tests of the workspace at `root` are not kept any more, and its runs are
+    /// cancelled: the cargos to stop, which are finished as they end.
+    fn forget(&mut self, root: &str) -> Vec<ProcessId> {
+        self.tests.remove(root);
+        let of_root = self.going.iter_mut().filter(|(_, run)| run.root == root);
+        let cancelled = of_root.map(|(process, run)| {
+            run.is_cancelled = true;
+            *process
+        });
+        cancelled.collect()
+    }
+}
+
 struct Run {
     id: RunId,
     root: String,
@@ -48,6 +62,12 @@ pub fn set_items(root: &str, items: &[TestItem]) {
     let tests = items.iter().map(|item| &item.id);
     let tests = tests.filter(|id| !groups.contains(id)).cloned().collect();
     runs().tests.insert(root.to_owned(), tests);
+}
+
+/// The workspace at `root` is not open any more: nobody sees how its runs go.
+pub fn forget(root: &str) {
+    let stopped = runs().forget(root);
+    stopped.into_iter().for_each(process::kill);
 }
 
 /// The IDE asks to run the tests with the ids `asked`, or all without any.
@@ -180,4 +200,33 @@ pub fn debug(id: RunId, root: String, test: &str) {
 fn not_debugged(refusal: &str) {
     let text = format!("{refusal}. The output of the tests may say why.");
     guest::show_message(MessageLevel::Error, &text);
+}
+
+#[cfg(test)]
+mod tests_of_the_runs {
+    use super::*;
+
+    #[test]
+    fn the_runs_of_a_closed_workspace_are_cancelled_and_its_tests_forgotten() {
+        let mut runs = Runs::default();
+        for (process, root) in [(1, "/shop"), (2, "/other"), (3, "/shop")] {
+            runs.tests.insert(root.into(), BTreeSet::new());
+            let run = Run {
+                id: process + 10,
+                root: root.into(),
+                commands: VecDeque::new(),
+                reading: Reading::Tests(Reader::new(root.into(), BTreeSet::new())),
+                is_cancelled: false,
+            };
+            runs.going.insert(process, run);
+        }
+        let mut stopped = runs.forget("/shop");
+        stopped.sort_unstable();
+        assert_eq!(stopped, [1, 3]);
+        // They are finished when their cargo ends.
+        let cancelled = |process| runs.going[&process].is_cancelled;
+        assert_eq!([1, 2, 3].map(cancelled), [true, false, true]);
+        assert_eq!(runs.tests.keys().collect::<Vec<_>>(), ["/other"]);
+        assert!(runs.forget("/nowhere").is_empty());
+    }
 }
