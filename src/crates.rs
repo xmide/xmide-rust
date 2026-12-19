@@ -23,6 +23,7 @@ const SEARCH: NodeId = 4;
 const TARGET: NodeId = 5;
 const STATUS: NodeId = 6;
 const LIST: NodeId = 7;
+const NEXT: NodeId = 8;
 /// The nodes of the crate at `index` start at `FIRST + index * EACH`: the item, its name,
 /// its description, the row of its buttons and those, in the order of [`KINDS`].
 const FIRST: NodeId = 100;
@@ -53,8 +54,14 @@ pub struct Cargo {
 
 /// What a cargo that is running is for.
 enum Work {
-    Search { query: String },
-    Add { name: String, package: String },
+    Search {
+        query: String,
+    },
+    /// `to`: the package, as the user is told of it.
+    Add {
+        name: String,
+        to: String,
+    },
 }
 
 /// The cargo that is running, and what it printed.
@@ -128,6 +135,23 @@ fn failure(stderr: &str, exit_code: Option<i32>) -> String {
     }
 }
 
+/// A project as the user is told of it: the end of the path of its `root`, as short as tells
+/// it from the `others`, with `/` between folders.
+fn short_name<'a>(root: &str, others: impl Iterator<Item = &'a str> + Clone) -> String {
+    let folders = |path: &'a str| path.rsplit(['/', '\\']).filter(|it| !it.is_empty());
+    let mut name: Vec<&str> = Vec::new();
+    for folder in root.rsplit(['/', '\\']).filter(|it| !it.is_empty()) {
+        name.push(folder);
+        let is_same = |other| folders(other).take(name.len()).eq(name.iter().copied());
+        if !others.clone().any(is_same) {
+            name.reverse();
+            return name.join("/");
+        }
+    }
+    // Another path ends as this whole one.
+    root.to_owned()
+}
+
 impl Browser {
     /// The packages of the workspace at `root`, as cargo last said: crates are added to
     /// one of them.
@@ -148,6 +172,28 @@ impl Browser {
         targets
     }
 
+    /// A package as the user is told of it: with its project, if there are packages of
+    /// several.
+    fn name_of(&self, (root, package): &(String, String)) -> String {
+        match self.has_several_projects() {
+            true => {
+                let others = self.projects().filter(|other| other != root);
+                format!("{package} in {}", short_name(root, others))
+            }
+            false => package.clone(),
+        }
+    }
+
+    /// The roots that have packages.
+    fn projects(&self) -> impl Iterator<Item = &str> + Clone {
+        let with_packages = self.packages.iter().filter(|(_, names)| !names.is_empty());
+        with_packages.map(|(root, _)| root.as_str())
+    }
+
+    fn has_several_projects(&self) -> bool {
+        self.projects().count() > 1
+    }
+
     /// Something happened in the view. `Some` if a cargo has to be started for it:
     /// [`started`](Self::started) or [`not_started`](Self::not_started) says how that went.
     /// The view has to be shown again either way.
@@ -158,7 +204,7 @@ impl Browser {
                 None
             }
             Event::Click(SEARCH) => self.search(),
-            Event::Click(TARGET) => {
+            Event::Click(TARGET | NEXT) => {
                 let targets = self.targets();
                 let now = targets
                     .iter()
@@ -198,15 +244,17 @@ impl Browser {
         if self.is_busy() {
             return None;
         }
-        let (root, package) = self.target.clone()?;
-        self.status = format!("Adding {name} to {package}\u{2026}");
+        let target = self.target.clone()?;
+        let to = self.name_of(&target);
+        let (root, package) = target;
+        self.status = format!("Adding {name} to {to}\u{2026}");
         let mut args = vec!["add", "--color", "never", "--package", &package];
         args.extend(kind);
         args.push(name);
         let args = args.into_iter().map(str::to_owned).collect();
         self.waiting = Some(Work::Add {
             name: name.to_owned(),
-            package,
+            to,
         });
         Some(Cargo {
             args,
@@ -267,10 +315,10 @@ impl Browser {
                     count => format!("{count} crates for \u{201c}{query}\u{201d}{more}"),
                 }
             }
-            (Work::Add { name, package }, Some(why)) => {
-                format!("{name} was not added to {package}: {why}")
+            (Work::Add { name, to }, Some(why)) => {
+                format!("{name} was not added to {to}: {why}")
             }
-            (Work::Add { name, package }, None) => format!("Added {name} to {package}"),
+            (Work::Add { name, to }, None) => format!("Added {name} to {to}"),
         };
         true
     }
@@ -287,19 +335,25 @@ impl Browser {
             placeholder: Some("Search crates.io".into()),
         };
         let several = self.targets().len() > 1;
-        let target = match &self.target {
+        // With its project a name can be wider than the panel: a text has then several lines,
+        // and a button would be cut.
+        let is_long = self.has_several_projects();
+        let target = match self.target.as_ref().map(|target| self.name_of(target)) {
             // A click takes the next one.
-            Some((_, package)) if several => {
-                NodeKind::Button(format!("Add to: {package} (click to change)"))
+            Some(name) if several && !is_long => {
+                NodeKind::Button(format!("Add to: {name} (click to change)"))
             }
-            Some((_, package)) => NodeKind::Text(format!("Add to: {package}")),
+            Some(name) => NodeKind::Text(format!("Add to: {name}")),
             None => NodeKind::Text("Open a Cargo project to add crates to it.".into()),
         };
         let mut nodes = vec![
             Node {
                 id: ROOT,
                 kind: NodeKind::Column,
-                children: vec![TOP, TARGET, STATUS, LIST],
+                children: match is_long {
+                    true => vec![TOP, TARGET, NEXT, STATUS, LIST],
+                    false => vec![TOP, TARGET, STATUS, LIST],
+                },
             },
             Node {
                 id: TOP,
@@ -309,8 +363,11 @@ impl Browser {
             leaf(QUERY, NodeKind::TextInput(query)),
             leaf(SEARCH, NodeKind::Button("Search".into())),
             leaf(TARGET, target),
-            leaf(STATUS, NodeKind::Text(self.status.clone())),
         ];
+        if is_long {
+            nodes.push(leaf(NEXT, NodeKind::Button("Next package".into())));
+        }
+        nodes.push(leaf(STATUS, NodeKind::Text(self.status.clone())));
         let mut items = Vec::new();
         for (index, found) in (0..).zip(&self.crates) {
             let item = FIRST + index * EACH;
@@ -489,9 +546,10 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         browser.set_packages("/ws", vec!["shop".into()]);
         assert_eq!(shown(&browser)[2], "Add to: shop");
         browser.set_packages("/other", vec!["api".into(), "cli".into()]);
-        assert_eq!(shown(&browser)[2], "[Add to: shop (click to change)]");
+        assert_eq!(shown(&browser)[2], "Add to: shop in ws");
+        assert_eq!(shown(&browser)[3], "[Next package]");
         assert_eq!(
-            shown(&browser)[6..10],
+            shown(&browser)[7..11],
             ["[Add]", "[Dev]", "[Build]", "serde_json 1.0.140"]
         );
 
@@ -502,7 +560,7 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         );
         assert_eq!(cargo.cwd.as_deref(), Some("/ws"));
         browser.started(2);
-        assert_eq!(shown(&browser)[3], "Adding serde_json to shop…");
+        assert_eq!(shown(&browser)[4], "Adding serde_json to shop in ws…");
         assert_eq!(browser.handle(&Event::Click(dev)), None, "one at a time");
         browser.printed(
             2,
@@ -510,11 +568,11 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
             b"      Adding serde_json v1.0.140 to dependencies\n",
         );
         assert!(browser.ended(2, Some(0)));
-        assert_eq!(shown(&browser)[3], "Added serde_json to shop");
+        assert_eq!(shown(&browser)[4], "Added serde_json to shop in ws");
 
         // The next package, in the order of the roots, and around.
-        assert_eq!(browser.handle(&Event::Click(TARGET)), None);
-        assert_eq!(shown(&browser)[2], "[Add to: api (click to change)]");
+        assert_eq!(browser.handle(&Event::Click(NEXT)), None);
+        assert_eq!(shown(&browser)[2], "Add to: api in other");
         let cargo = browser.handle(&Event::Click(dev)).expect("an add");
         assert_eq!(
             cargo.args.join(" "),
@@ -528,9 +586,10 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
             b"error: the crate `serde_json` could not be found\n",
         );
         assert!(browser.ended(3, Some(101)));
-        let failed = "serde_json was not added to api: the crate `serde_json` could not be found";
-        assert_eq!(shown(&browser)[3], failed);
-        browser.handle(&Event::Click(TARGET));
+        let failed =
+            "serde_json was not added to api in other: the crate `serde_json` could not be found";
+        assert_eq!(shown(&browser)[4], failed);
+        browser.handle(&Event::Click(NEXT));
         let cargo = browser.handle(&Event::Click(build)).expect("an add");
         assert!(
             cargo
@@ -542,12 +601,12 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         // Stopped, with nothing said.
         assert!(browser.ended(4, None));
         assert_eq!(
-            shown(&browser)[3],
-            "serde_json was not added to cli: cargo was stopped"
+            shown(&browser)[4],
+            "serde_json was not added to cli in other: cargo was stopped"
         );
-        browser.handle(&Event::Click(TARGET));
-        browser.handle(&Event::Click(TARGET));
-        assert_eq!(shown(&browser)[2], "[Add to: api (click to change)]");
+        browser.handle(&Event::Click(NEXT));
+        browser.handle(&Event::Click(NEXT));
+        assert_eq!(shown(&browser)[2], "Add to: api in other");
 
         // A package that is gone is not the chosen one any more.
         browser.set_packages("/other", Vec::new());
@@ -555,5 +614,46 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         // What is not a button of a crate that is listed does nothing.
         assert_eq!(browser.handle(&Event::Click(FIRST + 1)), None);
         assert_eq!(browser.handle(&Event::Click(FIRST + 40 * EACH + 4)), None);
+    }
+
+    #[test]
+    fn packages_of_several_projects_are_told_apart_by_their_project() {
+        let names = |roots: &[&str]| -> Vec<String> {
+            let name = |at: usize| {
+                let others = roots.iter().enumerate().filter(move |(it, _)| *it != at);
+                short_name(roots[at], others.map(|(_, root)| *root))
+            };
+            (0..roots.len()).map(name).collect()
+        };
+        assert_eq!(names(&["/w/backend", "/w/tools"]), ["backend", "tools"]);
+        // As short as tells them apart, also one inside another.
+        let same = ["/w/a/api", "/w/b/api", "/w/b", "/w/my-api"];
+        assert_eq!(names(&same), ["a/api", "b/api", "b", "my-api"]);
+        assert_eq!(names(&["/api", "/w/api"]), ["/api", "w/api"]);
+        assert_eq!(
+            names(&["C:\\w\\a\\api", "C:\\w\\b\\api"]),
+            ["a/api", "b/api"]
+        );
+
+        // Several packages of one project: as their names, which are different.
+        let mut browser = Browser::default();
+        browser.set_packages("/w/a", vec!["api".into(), "cli".into()]);
+        assert_eq!(shown(&browser)[2], "[Add to: api (click to change)]");
+        browser.handle(&Event::Click(TARGET));
+        assert_eq!(shown(&browser)[2], "[Add to: cli (click to change)]");
+        browser.handle(&Event::Click(TARGET));
+        // A project without packages is none to tell it from.
+        browser.set_packages("/w/empty", Vec::new());
+        assert_eq!(shown(&browser)[2], "[Add to: api (click to change)]");
+        // The same name in two.
+        browser.set_packages("/w/b", vec!["api".into()]);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(shown(&browser)[2].clone());
+            browser.handle(&Event::Click(NEXT));
+        }
+        let expected = ["api in a", "cli in a", "api in b", "api in a"];
+        let expected = expected.map(|name| format!("Add to: {name}"));
+        assert_eq!(seen, expected);
     }
 }
