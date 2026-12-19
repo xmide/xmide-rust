@@ -446,7 +446,7 @@ mod tests_of_the_manifest {
         let manifest = manifest();
         let built = format!("{}.wasm", env!("CARGO_PKG_NAME").replace('-', "_"));
         assert_eq!(
-            manifest.entry.to_string_lossy(),
+            manifest.entry.as_deref().unwrap().to_string_lossy(),
             format!("target/wasm32-wasip2/release/{built}")
         );
         assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
