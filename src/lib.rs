@@ -442,6 +442,27 @@ mod tests_of_the_manifest {
     }
 
     #[test]
+    fn rust_files_have_a_grammar_and_what_to_colour() {
+        let manifest = manifest();
+        let [rust] = &manifest.languages[..] else {
+            panic!("not one language");
+        };
+        assert_eq!((&*rust.id, rust.name.as_deref()), ("rust", Some("Rust")));
+        let grammar = rust.grammar.as_ref().expect("a grammar");
+        let read = |file: &std::path::Path| {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+            std::fs::read(&file).unwrap_or_else(|error| panic!("{file:?}: {error}"))
+        };
+        // The file is WebAssembly and exports the grammar under the name the IDE looks for.
+        let file = read(&grammar.file);
+        assert!(file.starts_with(b"\0asm"));
+        let export = format!("tree_sitter_{}", grammar.name);
+        assert!(file.windows(export.len()).any(|at| at == export.as_bytes()));
+        let query = String::from_utf8(read(&grammar.highlights)).unwrap();
+        assert!(query.contains("@keyword"));
+    }
+
+    #[test]
     fn the_component_is_where_cargo_puts_it() {
         let manifest = manifest();
         let built = format!("{}.wasm", env!("CARGO_PKG_NAME").replace('-', "_"));

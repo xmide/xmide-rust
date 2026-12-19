@@ -1,6 +1,6 @@
 # xmide-rust
 
-The Rust plugin of xmide. With it, a Rust file has what
+The Rust plugin of xmide. With it, a Rust file is coloured and has what
 [rust-analyzer](https://rust-analyzer.github.io) gives: errors and warnings, hover,
 completion, go to definition, rename and formatting. The binaries and the examples of the
 project can be run, from the Run and Debug panel and beside the tabs of the editor: the IDE
@@ -88,6 +88,13 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+## The grammar
+
+Rust files are coloured with [tree-sitter-rust](https://github.com/tree-sitter/tree-sitter-rust)
+0.24.2, in `grammar/rust.wasm`, and the query that comes with it, `queries/highlights.scm`,
+both unchanged. They are under the MIT licence, in `grammar/LICENSE`. They are ready to use:
+`grammar/build.sh` is only for another version of the grammar, and says what it needs.
 
 ## The logo
 
