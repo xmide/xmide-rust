@@ -2,8 +2,7 @@
 //!
 //! The language, the kind of project and rust-analyzer, which the IDE starts and talks to
 //! itself, are in its manifest (`xmide-plugin.toml`). The component finds what can be run in a
-//! workspace, and its tests, and runs them. It has to answer every call of the plugin API, but the manifest asks only for
-//! some.
+//! workspace, and its tests, and runs them, and has the panel that looks for crates.
 
 mod cargo;
 mod crates;
@@ -20,8 +19,8 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use xm_plugin_api::guest::{
-    self, MessageLevel, NotificationId, Plugin, decorations, editor, files, process, run, tests,
-    view::{Event, Node, NodeKind, Patch, Tree},
+    self, MessageLevel, Plugin, files, process, run, tests,
+    view::{Event, Patch, Tree},
 };
 
 use cargo::Workspace;
@@ -193,32 +192,13 @@ fn launch(program: &str, args: &[String], cwd: &str) -> run::RunDebug {
     }
 }
 
-/// For the views the plugin does not have.
-fn empty_tree() -> Tree {
-    Tree {
-        root: 1,
-        nodes: vec![Node {
-            id: 1,
-            kind: NodeKind::Column,
-            children: Vec::new(),
-        }],
-    }
-}
-
 impl Plugin for Rust {
     fn activate() {
         guest::log(guest::LogLevel::Info, "Rust plugin activated");
     }
 
-    fn run_command(id: String) -> Result<(), String> {
-        Err(format!("unknown command: {id}"))
-    }
-
-    fn render_view(view_id: String) -> Tree {
-        match view_id.as_str() {
-            crates::VIEW => browser().tree(),
-            _ => empty_tree(),
-        }
+    fn render_view(_view_id: String) -> Tree {
+        browser().tree()
     }
 
     fn handle_event(view_id: String, event: Event) {
@@ -244,36 +224,6 @@ impl Plugin for Rust {
         }
     }
 
-    fn open_editor(_editor_id: String, _: editor::InstanceId, _path: String) -> Tree {
-        empty_tree()
-    }
-
-    fn handle_editor_event(_: editor::InstanceId, _event: Event) {}
-
-    fn handle_editor_text(_: editor::InstanceId, _version: u64, _text: String) {}
-
-    fn handle_editor_request(_: editor::InstanceId, _: editor::Request) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn handle_editor_moved(_: editor::InstanceId, _path: String) {}
-
-    fn restore_tab(_: editor::InstanceId, _state: String) -> Result<Tree, String> {
-        Err("the Rust plugin has no tabs to restore".into())
-    }
-
-    fn close_editor(_: editor::InstanceId) {}
-
-    fn handle_document_opened(_: decorations::DocumentId, _path: String, _: Option<String>) {}
-
-    fn handle_document_text(_: decorations::DocumentId, _version: u64, _text: String) {}
-
-    fn handle_document_visible(_: decorations::DocumentId, _first: u32, _last: u32) {}
-
-    fn handle_document_action(_: decorations::DocumentId, _action: String) {}
-
-    fn handle_document_closed(_: decorations::DocumentId) {}
-
     fn discover_tests(root: String, _project: String) {
         asked(root, Subject::Tests);
     }
@@ -293,8 +243,6 @@ impl Plugin for Rust {
     fn discover_run_configurations(root: String, _project: String) {
         asked(root, Subject::Runs);
     }
-
-    fn handle_notification_closed(_: NotificationId, _action: Option<u32>) {}
 
     fn handle_process_output(
         process: process::ProcessId,
