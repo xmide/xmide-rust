@@ -65,11 +65,13 @@ env-format = "list"
 [contributes.run]
 projects = ["cargo"]
 
-# Looking for crates with `cargo search` and adding one to a package with `cargo add`.
+# Looking for crates with `cargo search` and adding one to a package with `cargo add`: of no
+# use without a Cargo project, so it is not shown then (decision-63).
 [[contributes.views]]
 id = "crates"
 title = "Crates"
 location = "side-panel"
+projects = ["cargo"]
 
 # The tests of the workspace, by crate and module.
 [contributes.tests]

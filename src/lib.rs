@@ -308,6 +308,8 @@ mod tests_of_the_manifest {
             (view.id.as_str(), view.title.as_str()),
             (crate::crates::VIEW, "Crates")
         );
+        // Nothing to add a crate to without one.
+        assert_eq!(view.projects, ["cargo"]);
         assert_eq!(view.location, xm_plugin_api::ViewLocation::SidePanel);
     }
 

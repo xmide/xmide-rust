@@ -46,7 +46,8 @@ version and what it says of itself. Add, Dev and Build run `cargo add` for the p
 above the list, into its dependencies, or those of its tests, or of its build script; with
 several packages, a click on that name takes the next. What cargo says when it fails (no
 network, no such crate) is shown in the panel. Cargo knows no more of a crate here: for its
-features and older versions, see crates.io.
+features and older versions, see crates.io. The panel is there only while the open folder has a
+Rust project, in it or in a folder inside.
 
 A folder is a Rust project if it has a `Cargo.lock`, which is the top of a workspace or a
 crate on its own. All the crates of a workspace share one rust-analyzer. A project that was
