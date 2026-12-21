@@ -9,6 +9,19 @@ runs them with `cargo run` in the folder of the project. `cargo check`, `clippy`
 and module, and have a mark in the editor. They are run with `cargo test`, one, some or all;
 the tests in comments are not among them.
 
+When a file is saved, rust-analyzer checks the project with `cargo check`. To have the lints
+of [clippy](https://doc.rust-lang.org/clippy/) underlined and in the Problems panel too, set
+**check** of the Rust plugin to `clippy` in Preferences, or in a settings file, the user's or
+the project's:
+
+```toml
+xmide.rust.check = "clippy"
+```
+
+It counts from the next save. It is not the default because it is slower. A project whose
+toolchain has no clippy is still checked with `cargo check`, and you are told once; after
+`rustup component add clippy` it is found the next time a file is saved.
+
 The binaries and the examples can also be debugged, with the bug beside each or with **Start
 Debugging** (F5) for the one chosen beside the tabs: cargo builds it, and
 [lldb-dap](https://lldb.llvm.org/use/lldbdap.html) runs it, in the folder of the project.
@@ -62,6 +75,7 @@ workspace it is inside, unless it has a `Cargo.lock` of its own that the IDE see
 
 - xmide's own repository, `ide/`, beside this one: the plugin API comes from there.
 - `rust-analyzer` in your `PATH`: `rustup component add rust-analyzer`.
+- To check with clippy, `rustup component add clippy`.
 - To debug, `lldb-dap`: in your `PATH`, as LLVM installs it, or on macOS with Xcode or its
   Command Line Tools (`xcode-select --install`), where the plugin finds it by itself. If it
   is missing, the output of the debug session says so. On macOS, the system may ask for

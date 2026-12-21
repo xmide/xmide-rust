@@ -35,6 +35,15 @@ id = "rust-analyzer"
 languages = ["rust"]
 projects = ["cargo"]
 program = "rust-analyzer"
+# It can be told what to check with, which the setting below says for each project.
+settings = {}
+
+[[contributes.settings]]
+key = "check"
+type = "choice"
+values = ["check", "clippy"]
+default = "check"
+description = "What a project is checked with when a file is saved: cargo check, or clippy, which finds more and is slower."
 
 # The binaries and the examples of a workspace are debugged with lldb-dap, which comes with
 # LLVM and with Xcode. A shell finds it: in PATH, or among Xcode's tools, which are not

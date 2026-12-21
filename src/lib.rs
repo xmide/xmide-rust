@@ -2,9 +2,11 @@
 //!
 //! The language, the kind of project and rust-analyzer, which the IDE starts and talks to
 //! itself, are in its manifest (`xmide-plugin.toml`). The component finds what can be run in a
-//! workspace, and its tests, and runs them, and has the panel that looks for crates.
+//! workspace, and its tests, and runs them, has the panel that looks for crates, and tells
+//! rust-analyzer what to check with.
 
 mod cargo;
+mod check;
 mod crates;
 mod runs;
 mod source;
@@ -19,11 +21,12 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use xm_plugin_api::guest::{
-    self, MessageLevel, Plugin, files, process, run, tests,
+    self, MessageLevel, Plugin, SettingValue, files, language_servers, process, run, tests,
     view::{Event, Patch, Tree},
 };
 
 use cargo::Workspace;
+use check::{Checks, Step};
 use runs::{Answer, Discovery, Subject};
 use test_items::Sources;
 
@@ -146,6 +149,60 @@ fn give(answer: Answer) {
     }
 }
 
+/// What each project is checked with when a file is saved.
+static CHECKS: LazyLock<Mutex<Checks>> = LazyLock::new(Mutex::default);
+
+fn checks() -> MutexGuard<'static, Checks> {
+    CHECKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The language server and the setting of the manifest that says what it checks with.
+const SERVER: &str = "rust-analyzer";
+const CHECK_SETTING: &str = "check";
+
+/// Has the project at `root` checked with what the setting says for it.
+fn choose_check(root: &str) {
+    let chosen = guest::get_setting(CHECK_SETTING, Some(root));
+    let clippy = matches!(chosen, Some(SettingValue::Text(command)) if command == "clippy");
+    let step = checks().choose(root, clippy);
+    if let Some(step) = step {
+        take_check_step(root, step);
+    }
+}
+
+fn take_check_step(root: &str, step: Step) {
+    match step {
+        Step::Probe => {
+            let options = process::SpawnOptions {
+                program: "cargo".into(),
+                args: check::PROBE_ARGS.map(str::to_owned).to_vec(),
+                cwd: Some(root.to_owned()),
+                env: Vec::new(),
+            };
+            match process::spawn_background(&options) {
+                Ok(process) => checks().started(process, root.to_owned()),
+                // Without cargo, which the user is told of when it is asked what can be run.
+                Err(error) => guest::log(guest::LogLevel::Warn, &error),
+            }
+        }
+        Step::Give(command) => {
+            let given = language_servers::set_settings(SERVER, root, &check::settings(command));
+            if let Err(error) = given {
+                guest::log(guest::LogLevel::Error, &error);
+            }
+        }
+        Step::TellMissing => {
+            let name = Path::new(root).file_name().unwrap_or(root.as_ref());
+            let text = format!(
+                "Clippy is not installed for {}, which is checked with cargo check. To install \
+                 it, run in its folder: rustup component add clippy",
+                name.to_string_lossy()
+            );
+            guest::show_message(MessageLevel::Warning, &text);
+        }
+    }
+}
+
 /// The debugger of the manifest.
 const DEBUGGER: &str = "lldb";
 
@@ -240,12 +297,21 @@ impl Plugin for Rust {
         test_runs::cancel(run);
     }
 
+    fn handle_settings_changed(keys: Vec<String>) {
+        if keys.iter().any(|key| key == CHECK_SETTING) {
+            let roots = checks().setting_changed();
+            roots.iter().for_each(|root| choose_check(root));
+        }
+    }
+
     fn discover_run_configurations(root: String, _project: String) {
+        choose_check(&root);
         asked(root, Subject::Runs);
     }
 
     fn handle_project_closed(root: String, _project: String) {
         discovery().forget(&root);
+        checks().forget(&root);
         let mut sources = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
         sources.remove(&root);
         test_runs::forget(&root);
@@ -266,6 +332,10 @@ impl Plugin for Rust {
 
     fn handle_process_exit(process: process::ProcessId, exit_code: Option<i32>) {
         test_runs::ended(process, exit_code);
+        let step = checks().ended(process, exit_code);
+        if let Some((root, step)) = step {
+            take_check_step(&root, step);
+        }
         if browser().ended(process, exit_code) {
             show_browser();
         }
@@ -280,7 +350,7 @@ xm_plugin_api::export_plugin!(Rust);
 
 #[cfg(test)]
 mod tests_of_the_manifest {
-    use xm_plugin_api::{Capability, Manifest};
+    use xm_plugin_api::{Capability, Manifest, SettingKind, SettingValue};
 
     /// The manifest as the IDE reads it.
     fn manifest() -> Manifest {
@@ -305,6 +375,22 @@ mod tests_of_the_manifest {
         assert_eq!(server.projects, ["cargo"]);
         // Without it the IDE refuses to start a server, or cargo for the plugin.
         assert_eq!(manifest.capabilities, [Capability::Process]);
+    }
+
+    #[test]
+    fn a_setting_says_what_rust_analyzer_checks_with() {
+        let manifest = manifest();
+        let [setting] = &manifest.settings[..] else {
+            panic!("one setting");
+        };
+        assert_eq!(setting.key, super::CHECK_SETTING);
+        let commands = ["check", "clippy"].map(str::to_owned).to_vec();
+        assert_eq!(setting.kind, SettingKind::Choice(commands));
+        assert_eq!(setting.default, SettingValue::Text("check".into()));
+        // The IDE only takes settings for a server that has some in the manifest.
+        let server = &manifest.language_servers[0];
+        assert_eq!(server.id, super::SERVER);
+        assert!(server.settings.is_some());
     }
 
     #[test]
