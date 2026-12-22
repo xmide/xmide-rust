@@ -23,6 +23,8 @@ highlights = "queries/highlights.scm"
 # How code is commented out and back in.
 line_comment = "//"
 block_comment = ["/*", "*/"]
+# An apostrophe also starts a lifetime or a label, with no other after it.
+not_closed = ["'"]
 
 # Cargo.lock and not Cargo.toml: each crate of a workspace has a Cargo.toml, and only the
 # workspace has a Cargo.lock. A file belongs to the nearest root, so this way the crates of

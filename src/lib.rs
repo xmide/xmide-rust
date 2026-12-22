@@ -369,6 +369,8 @@ mod tests_of_the_manifest {
         assert_eq!(language.line_comment.as_deref(), Some("//"));
         let block = ("/*".to_owned(), "*/".to_owned());
         assert_eq!(language.block_comment, Some(block));
+        // It would be in the way of a lifetime.
+        assert_eq!(language.not_closed, ['\'']);
 
         let [server] = &manifest.language_servers[..] else {
             panic!("one language server");
