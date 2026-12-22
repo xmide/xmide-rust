@@ -399,6 +399,56 @@ mod tests_of_the_manifest {
     }
 
     #[test]
+    fn what_cargo_writes_as_wrong_is_read_with_its_place() {
+        let manifest = manifest();
+        let [cargo] = &manifest.problems[..] else {
+            panic!("one way to write a problem");
+        };
+        assert_eq!(cargo.projects, ["cargo"]);
+        let lines = cargo.lines.iter().map(|line| regex::Regex::new(line));
+        let lines: Vec<_> = lines.collect::<Result<_, _>>().unwrap();
+        // As cargo build, clippy and test wrote it, and an error of cargo's own.
+        let output = "   Compiling demo v0.1.0 (/demo)
+error[E0308]: mismatched types
+  --> src/other.rs:12:18
+   |
+12 |     let x: u32 = \"2\";
+   |            ---   ^^^ expected `u32`, found `&str`
+
+warning: length comparison to zero
+ --> crates/shop/src/main.rs:6:8
+  |
+  = note: `#[warn(clippy::len_zero)]` on by default
+help: remove `return`
+  |
+error: string values must be quoted, expected literal string
+ --> Cargo.toml:7:7
+warning: `demo` (bin \"demo\") generated 1 warning
+error: could not compile `demo` (bin \"demo\") due to 1 previous error; 1 warning emitted
+";
+        let written: Vec<&str> = output.lines().collect();
+        let pairs = written.windows(2);
+        let found = pairs.filter_map(|pair| {
+            let (what, place) = (lines[0].captures(pair[0])?, lines[1].captures(pair[1])?);
+            let code = what.name("code").map_or("", |code| code.as_str());
+            Some(format!(
+                "{} {code}|{}|{} {} {}",
+                &what["severity"],
+                &what["message"],
+                &place["file"],
+                &place["line"],
+                &place["column"]
+            ))
+        });
+        let expected = [
+            "error E0308|mismatched types|src/other.rs 12 18",
+            "warning |length comparison to zero|crates/shop/src/main.rs 6 8",
+            "error |string values must be quoted, expected literal string|Cargo.toml 7 7",
+        ];
+        assert_eq!(found.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
     fn the_crates_browser_is_a_side_panel() {
         let manifest = manifest();
         let [view] = &manifest.views[..] else {

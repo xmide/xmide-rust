@@ -16,6 +16,10 @@ proc-macro2 = { version = "1", default-features = false, features = ["span-locat
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[dev-dependencies]
+# MIT OR Apache-2.0. What the IDE reads the output of cargo with.
+regex = "1"
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

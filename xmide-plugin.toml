@@ -79,6 +79,16 @@ env-format = "list"
 [contributes.run]
 projects = ["cargo"]
 
+# How cargo writes an error or a warning, whoever found it (rustc, clippy or cargo itself):
+# what is wrong, and below it where. The IDE lists those of what is run (decision-76).
+[[contributes.problems]]
+projects = ["cargo"]
+source = "cargo"
+lines = [
+    '^(?<severity>error|warning)(\[(?<code>\w+)\])?: (?<message>.+)$',
+    '^ *--> (?<file>.+):(?<line>\d+):(?<column>\d+)$',
+]
+
 # Looking for crates with `cargo search` and adding one to a package with `cargo add`: of no
 # use without a Cargo project, so it is not shown then (decision-63).
 [[contributes.views]]

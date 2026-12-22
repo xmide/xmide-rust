@@ -24,6 +24,12 @@ It counts from the next save. It is not the default because it is slower. A proj
 toolchain has no clippy is still checked with `cargo check`, and you are told once; after
 `rustup component add clippy` it is found the next time a file is saved.
 
+The errors and warnings cargo writes in a run are in the Problems panel too, and underlined:
+those of `cargo build`, `test`, `clippy` and the rest, from the list or from a run
+configuration of your own. So `cargo clippy` shows its lints once, whatever **check** says.
+They stay until the same thing is run again, and what rust-analyzer says as well is there
+once.
+
 The binaries and the examples can also be debugged, with the bug beside each or with **Start
 Debugging** (F5) for the one chosen beside the tabs: cargo builds it, and
 [lldb-dap](https://lldb.llvm.org/use/lldbdap.html) runs it, in the folder of the project.
