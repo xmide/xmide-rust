@@ -366,6 +366,9 @@ mod tests_of_the_manifest {
         assert_eq!(language.id, "rust");
         assert!(language.matches("main.rs").is_some());
         assert!(language.matches("Cargo.toml").is_none());
+        assert_eq!(language.line_comment.as_deref(), Some("//"));
+        let block = ("/*".to_owned(), "*/".to_owned());
+        assert_eq!(language.block_comment, Some(block));
 
         let [server] = &manifest.language_servers[..] else {
             panic!("one language server");

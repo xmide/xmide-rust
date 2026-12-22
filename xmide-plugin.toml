@@ -20,6 +20,9 @@ patterns = ["*.rs"]
 # What its files are coloured with: see README.md for where they come from.
 grammar = "grammar/rust.wasm"
 highlights = "queries/highlights.scm"
+# How code is commented out and back in.
+line_comment = "//"
+block_comment = ["/*", "*/"]
 
 # Cargo.lock and not Cargo.toml: each crate of a workspace has a Cargo.toml, and only the
 # workspace has a Cargo.lock. A file belongs to the nearest root, so this way the crates of

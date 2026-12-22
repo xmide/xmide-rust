@@ -2,8 +2,9 @@
 
 The Rust plugin of xmide. With it, a Rust file is coloured and has what
 [rust-analyzer](https://rust-analyzer.github.io) gives: errors and warnings, hover,
-completion, go to definition, rename and formatting. The binaries and the examples of the
-project can be run, from the Run and Debug panel and beside the tabs of the editor: the IDE
+completion, go to definition, rename and formatting. Code is commented out and back in with
+**Toggle Line Comment** (cmd-/) and **Toggle Block Comment** (shift-alt-a). The binaries and
+the examples of the project can be run, from the Run and Debug panel and beside the tabs of the editor: the IDE
 runs them with `cargo run` in the folder of the project. `cargo check`, `clippy`, `build` and
 `test`, for the whole workspace, are in the same list. The tests beside the code and in `tests/` are in the Tests panel, by crate
 and module, and have a mark in the editor. They are run with `cargo test`, one, some or all;
