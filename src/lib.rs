@@ -376,6 +376,8 @@ mod tests_of_the_manifest {
             panic!("one language server");
         };
         assert_eq!(server.program, "rust-analyzer");
+        let install = "rustup component add rust-analyzer";
+        assert_eq!(server.install.as_deref(), Some(install));
         assert_eq!(server.languages, ["rust"]);
         assert_eq!(server.projects, ["cargo"]);
         // Without it the IDE refuses to start a server, or cargo for the plugin.
@@ -524,6 +526,10 @@ error: could not compile `demo` (bin \"demo\") due to 1 previous error; 1 warnin
         };
         assert_eq!((adapter.program.as_str(), flag.as_str()), ("sh", "-c"));
         assert!(script.contains("exec lldb-dap") && script.contains("exec xcrun lldb-dap"));
+        // It ends as the IDE expects when there is none, which is when it shows how to get it:
+        // the IDE only knows that the shell found nothing, so the line has the name.
+        assert!(script.trim_end().ends_with("exit 127"));
+        assert!(adapter.install.as_ref().unwrap().contains("lldb-dap"));
     }
 
     #[test]

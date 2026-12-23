@@ -82,11 +82,13 @@ workspace it is inside, unless it has a `Cargo.lock` of its own that the IDE see
 ## What it needs
 
 - xmide's own repository, `ide/`, beside this one: the plugin API comes from there.
-- `rust-analyzer` in your `PATH`: `rustup component add rust-analyzer`.
+- `rust-analyzer` in your `PATH`: `rustup component add rust-analyzer`. Without it the IDE says
+  so, with that command. rustup puts a `rust-analyzer` in the `PATH` also when the component is
+  not installed: then the server ends at once, and its output, in the Output panel, says why.
 - To check with clippy, `rustup component add clippy`.
 - To debug, `lldb-dap`: in your `PATH`, as LLVM installs it, or on macOS with Xcode or its
   Command Line Tools (`xcode-select --install`), where the plugin finds it by itself. If it
-  is missing, the output of the debug session says so. On macOS, the system may ask for
+  is missing, the IDE says how to get it when you debug. On macOS, the system may ask for
   your password the first time something is debugged after you log in; `sudo
   DevToolsSecurity -enable` stops that, for every debugger.
 - Once, to build the plugin: `rustup target add wasm32-wasip2`.

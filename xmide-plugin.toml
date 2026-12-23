@@ -42,6 +42,8 @@ id = "rust-analyzer"
 languages = ["rust"]
 projects = ["cargo"]
 program = "rust-analyzer"
+# What the user reads when it is not there; the IDE never runs it (decision-81).
+install = "rustup component add rust-analyzer"
 # It can be told what to check with, which the setting below says for each project.
 settings = {}
 
@@ -62,10 +64,11 @@ program = "sh"
 args = ["-c", """
 command -v lldb-dap >/dev/null 2>&1 && exec lldb-dap
 command -v xcrun >/dev/null 2>&1 && xcrun -f lldb-dap >/dev/null 2>&1 && exec xcrun lldb-dap
-echo 'lldb-dap was not found. It comes with LLVM, and on macOS with Xcode' >&2
-echo 'or its Command Line Tools: xcode-select --install' >&2
+echo 'lldb-dap was not found' >&2
 exit 127
 """]
+# With 127 the script says that it found none, and then the IDE shows this.
+install = "install lldb-dap, with LLVM or, on macOS, with xcode-select --install"
 
 # What lldb-dap calls what a program is started with: a run configuration that is debugged
 # with it has these filled from its own, where it does not say them (decision-56).
