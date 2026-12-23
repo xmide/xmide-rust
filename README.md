@@ -122,6 +122,15 @@ Rust files are coloured with [tree-sitter-rust](https://github.com/tree-sitter/t
 both unchanged. They are under the MIT licence, in `grammar/LICENSE`. They are ready to use:
 `grammar/build.sh` is only for another version of the grammar, and says what it needs.
 
+`queries/injections.scm` is ours. It finds the strings that hold another language, which are
+coloured as that when the plugin `xmide-wasm` is installed, and as any string without it:
+
+- WIT, after `inline:` in `wit_bindgen::generate!` and `wasmtime::component::bindgen!`, also by
+  their short names;
+- WAT, given to `wat::parse_str`.
+
+A string with escapes in it, such as `\n` or `\"`, stays a string: write it as `r#"..."#`.
+
 ## The logo
 
 The plugin's icon (`icon.svg`, and `icon-dark.svg` for dark themes) is the Rust logo. The Rust

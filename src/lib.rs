@@ -560,6 +560,14 @@ error: could not compile `demo` (bin \"demo\") due to 1 previous error; 1 warnin
         assert!(file.windows(export.len()).any(|at| at == export.as_bytes()));
         let query = String::from_utf8(read(&grammar.highlights)).unwrap();
         assert!(query.contains("@keyword"));
+        let injections = grammar
+            .injections
+            .as_ref()
+            .expect("the strings with WIT or WAT");
+        let query = String::from_utf8(read(injections)).unwrap();
+        for language in ["wit", "wat"] {
+            assert!(query.contains(&format!("(#set! injection.language \"{language}\")")));
+        }
     }
 
     #[test]
