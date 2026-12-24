@@ -94,6 +94,11 @@ env = "env"
 # Texts written NAME=value: every lldb-dap takes those.
 env-format = "list"
 
+# How lldb-dap is told the process to attach to, for one the user chooses among those that
+# run (Debug: Attach to Process..., decision-85).
+[contributes.debuggers.attach]
+process = "pid"
+
 # The binaries and the examples of the workspace, and the usual cargo commands.
 [contributes.run]
 projects = ["cargo"]

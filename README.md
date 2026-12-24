@@ -69,6 +69,11 @@ the folder of the project; Run starts what was last built. If the configuration 
 `cargo run` instead, its arguments are cargo's: name the program and its own arguments
 under `[run.debug]`, as `arguments = { program = "${root}/target/debug/shop", args = [] }`.
 
+A program that already runs is debugged with **Debug: Attach to Process...**: choose it in
+the list, by its name, and lldb-dap is attached to it. Stop Debugging lets go of it, and it
+goes on running. The system decides which programs may be attached to, and a program
+built without its symbols shows no source.
+
 The Crates panel looks for crates on crates.io and adds one to a package. Type what to
 look for and press Search: `cargo search` gives up to 20 crates, each with its latest
 version and what it says of itself. Add, Dev and Build run `cargo add` for the package named
