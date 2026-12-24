@@ -147,6 +147,9 @@ pub struct Reader {
     stderr: Lines,
     /// The target of each program, by the name of its file.
     targets: HashMap<String, String>,
+    /// Whether cargo does not say what it built, so that the target of a program is told
+    /// from the line that says it is run.
+    guesses: bool,
     /// In the order they were started.
     programs: Vec<Program>,
     /// How many of them have begun to print. The last is the one that does.
@@ -176,7 +179,49 @@ impl Reader {
             failure: None,
             error: None,
             error_place: None,
+            guesses: false,
         }
+    }
+
+    /// For a command run under `cargo llvm-cov` (see `coverage.rs`), which does not pass on
+    /// what cargo says it built: the target of each program is told from the line that
+    /// says it is run, among those of the tests of the command.
+    pub fn measured(mut self) -> Self {
+        self.guesses = true;
+        self
+    }
+
+    /// The target, among those of the tests of the command, of the program cargo says it
+    /// runs as `what` from `file`: `unittests src/lib.rs` from `shop-5755a880e84d0e9e`,
+    /// `tests/buy.rs` from `buy-0c1d`. The name of the file is the target's, with `_` for
+    /// `-`; of several packages with such a target, the first that no program has yet.
+    fn guess(&self, what: &str, file: &str) -> Option<String> {
+        let name = file.strip_suffix(".exe").unwrap_or(file);
+        let name = name.rsplit_once('-').map_or(name, |(name, _)| name);
+        let source = what.strip_prefix("unittests ").unwrap_or(what);
+        let kind = match source {
+            _ if source.starts_with("tests/") => "test",
+            _ if source.starts_with("examples/") => "example",
+            _ if source.starts_with("benches/") => "bench",
+            _ if source.ends_with("lib.rs") => "lib",
+            _ => "bin",
+        };
+        // `package/kind/name` of each test.
+        let target = |test: &String| {
+            let mut parts = test.splitn(4, '/');
+            let (package, its_kind, its_name) = (parts.next()?, parts.next()?, parts.next()?);
+            (its_name.replace('-', "_") == name)
+                .then(|| (its_kind == kind, format!("{package}/{its_kind}/{its_name}")))
+        };
+        let mut found: Vec<(bool, String)> = self.tests.iter().filter_map(target).collect();
+        found.dedup();
+        // Of the kind the line says, if there is one; a library can be anywhere.
+        if found.iter().any(|(same_kind, _)| *same_kind) {
+            found.retain(|(same_kind, _)| *same_kind);
+        }
+        let taken = |target: &String| self.targets.values().any(|it| it == target);
+        let free = found.iter().find(|(_, target)| !taken(target));
+        free.or(found.first()).map(|(_, target)| target.clone())
     }
 
     pub fn printed(&mut self, is_stderr: bool, bytes: &[u8]) -> Vec<Event> {
@@ -272,8 +317,14 @@ impl Reader {
         let text = line.trim_start();
         if let Some(program) = text.strip_prefix("Running ") {
             // `unittests src/lib.rs (target/debug/deps/shop-5755a880e84d0e9e)`
-            let file = program.rsplit_once('(').map_or("", |(_, file)| file);
+            let (what, file) = program.rsplit_once('(').unwrap_or((program, ""));
             let file = cargo::file_name(file.trim_end_matches(')'));
+            if self.guesses
+                && !self.targets.contains_key(file)
+                && let Some(target) = self.guess(what.trim(), file)
+            {
+                self.targets.insert(file.to_owned(), target);
+            }
             self.programs.push(Program {
                 file: file.to_owned(),
                 is_done: false,
@@ -680,6 +731,38 @@ error: 2 targets failed:
         let mut events = reader.printed(false, text.as_bytes());
         events.extend(reader.ended(Some(0)));
         assert_eq!(shown(events).0, ["shop/lib/shop/top Passed"]);
+    }
+
+    #[test]
+    fn a_measured_run_tells_the_targets_from_what_cargo_says_it_runs() {
+        // No word of what was built: `cargo llvm-cov` does not pass it on.
+        let mut tests = known();
+        tests.insert("my-shop/bin/my-shop/tests::deals".to_owned());
+        let mut reader = Reader::new("/ws".into(), tests).measured();
+        let stderr = "info: cargo-llvm-cov currently setting cfg(coverage)
+     Running unittests src/lib.rs (target/llvm-cov-target/debug/deps/prices-1a2b)
+     Running tests/buy.rs (target/llvm-cov-target/debug/deps/buy-3c4d)
+     Running unittests src/lib.rs (target/llvm-cov-target/debug/deps/shop-5e6f)
+     Running tests/buy.rs (target/llvm-cov-target/debug/deps/buy-7a8b)
+     Running unittests src/main.rs (target/llvm-cov-target/debug/deps/my_shop-9c0d)
+";
+        reader.printed(true, stderr.as_bytes());
+        let stdout = "running 1 test\ntest crashes ... ok\ntest result: ok. 1 passed\n\
+                      running 1 test\ntest same ... ok\ntest result: ok. 1 passed\n\
+                      running 1 test\ntest top ... ok\ntest result: ok. 1 passed\n\
+                      running 1 test\ntest same ... FAILED\ntest result: FAILED. 0 passed\n\
+                      running 1 test\ntest tests::deals ... ok\ntest result: ok. 1 passed\n";
+        let mut events = reader.printed(false, stdout.as_bytes());
+        events.extend(reader.ended(Some(101)));
+        // Two packages have a `buy`: the first is of the first, as cargo runs them.
+        let expected = [
+            "my-shop/bin/my-shop/tests::deals Passed",
+            "prices/lib/prices/crashes Passed",
+            "prices/test/buy/same Passed",
+            "shop/lib/shop/top Passed",
+            "shop/test/buy/same Failed",
+        ];
+        assert_eq!(shown(events).0[..5], expected);
     }
 
     #[test]

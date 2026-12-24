@@ -7,6 +7,7 @@
 
 mod cargo;
 mod check;
+mod coverage;
 mod crates;
 mod lenses;
 mod runs;

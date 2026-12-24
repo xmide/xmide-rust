@@ -69,6 +69,15 @@ the folder of the project; Run starts what was last built. If the configuration 
 `cargo run` instead, its arguments are cargo's: name the program and its own arguments
 under `[run.debug]`, as `arguments = { program = "${root}/target/debug/shop", args = [] }`.
 
+The tests can be run with coverage: the **%** beside the project in the Tests panel, or
+**Tests: Run All With Coverage**. They are run under `cargo llvm-cov`, which builds them
+apart, in `target/llvm-cov-target`, so the first such run takes as long as a first build.
+The lines the tests ran and did not run are then marked in the editor, and the Tests panel
+says how much of each file was run. It needs cargo-llvm-cov (`cargo install cargo-llvm-cov`
+and `rustup component add llvm-tools-preview`); without it the IDE says so and runs nothing.
+Two packages that each have a test target of the same name are told apart by the order
+cargo runs them in.
+
 A program that already runs is debugged with **Debug: Attach to Process...**: choose it in
 the list, by its name, and lldb-dap is attached to it. Stop Debugging lets go of it, and it
 goes on running. The system decides which programs may be attached to, and a program

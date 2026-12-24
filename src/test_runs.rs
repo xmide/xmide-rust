@@ -1,5 +1,8 @@
 //! The runs of tests that are going: each is one `cargo test` after another, and what they
 //! say is told to the IDE as it comes.
+//!
+//! A run with coverage (see `coverage.rs`) has a cargo before them, which throws away what
+//! was measured before, and one after them, which prints what was measured.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -8,6 +11,7 @@ use xm_plugin_api::guest::process::{self, ProcessId};
 use xm_plugin_api::guest::tests::{self, RunId, TestItem, TestState};
 use xm_plugin_api::guest::{self, MessageLevel};
 
+use crate::coverage;
 use crate::test_debug::Build;
 use crate::test_output::{self, Command, Event, Reader};
 
@@ -40,6 +44,8 @@ struct Run {
     commands: VecDeque<Command>,
     reading: Reading,
     is_cancelled: bool,
+    /// Whether it is a run with coverage.
+    measured: bool,
 }
 
 /// What the cargo of a run is for, and what reads what it prints.
@@ -47,6 +53,10 @@ enum Reading {
     Tests(Reader),
     /// The program of a test is built, to be debugged.
     Debug(Build),
+    /// What was measured before is thrown away: what cargo says, if it cannot.
+    Clean(String),
+    /// What was measured is printed: the report so far.
+    Report(Vec<u8>),
 }
 
 static RUNS: LazyLock<Mutex<Runs>> = LazyLock::new(Mutex::default);
@@ -84,34 +94,74 @@ pub fn start(id: RunId, root: String, asked: &[String]) {
     for test in commands.iter().flat_map(|command| &command.tests) {
         tests::report(id, test, &test_output::result(TestState::Running));
     }
-    start_next(id, root, commands.into());
+    // With coverage, if the IDE asked for the run so: first what was measured before goes.
+    if !commands.is_empty() && tests::with_coverage(id) {
+        let clean = Reading::Clean(String::new());
+        if step(id, &root, coverage::clean(), commands.into(), clean, true).is_err() {
+            guest::show_message(MessageLevel::Error, "Cargo could not be started.");
+            tests::finish(id);
+        }
+        return;
+    }
+    start_next(id, root, commands.into(), false);
 }
 
-/// Starts the next command of a run, or ends it if there is none.
-fn start_next(id: RunId, root: String, mut commands: VecDeque<Command>) {
-    while let Some(command) = commands.pop_front() {
-        let mut reader = Reader::new(root.clone(), command.tests);
-        let options = process::SpawnOptions {
-            program: "cargo".into(),
-            args: command.args,
-            cwd: Some(root.clone()),
-            env: Vec::new(),
-        };
-        // In the background: what it prints is shown as the output of the run.
-        match process::spawn_background(&options) {
-            Ok(process) => {
-                let run = Run {
-                    id,
-                    root,
-                    commands,
-                    reading: Reading::Tests(reader),
-                    is_cancelled: false,
-                };
-                runs().going.insert(process, run);
-                return;
-            }
-            Err(error) => tell(id, reader.not_run(&error)),
+/// Starts a cargo of a run, which goes on with `commands` when it has ended.
+fn step(
+    id: RunId,
+    root: &str,
+    args: Vec<String>,
+    commands: VecDeque<Command>,
+    reading: Reading,
+    measured: bool,
+) -> Result<(), Box<(String, VecDeque<Command>, Reading)>> {
+    let options = process::SpawnOptions {
+        program: "cargo".into(),
+        args,
+        cwd: Some(root.to_owned()),
+        env: Vec::new(),
+    };
+    // In the background: what it prints is shown as the output of the run.
+    match process::spawn_background(&options) {
+        Ok(process) => {
+            let run = Run {
+                id,
+                root: root.to_owned(),
+                commands,
+                reading,
+                is_cancelled: false,
+                measured,
+            };
+            runs().going.insert(process, run);
+            Ok(())
         }
+        Err(error) => Err(Box::new((error, commands, reading))),
+    }
+}
+
+/// Starts the next command of a run, or ends it if there is none: a run with coverage
+/// with the cargo that prints what was measured.
+fn start_next(id: RunId, root: String, mut commands: VecDeque<Command>, measured: bool) {
+    while let Some(command) = commands.pop_front() {
+        let reader = Reader::new(root.clone(), command.tests);
+        let (args, reader) = match measured {
+            true => (coverage::measured(&command.args), reader.measured()),
+            false => (command.args, reader),
+        };
+        match step(id, &root, args, commands, Reading::Tests(reader), measured) {
+            Ok(()) => return,
+            Err(failed) => {
+                let (error, rest, reading) = *failed;
+                commands = rest;
+                if let Reading::Tests(mut reader) = reading {
+                    tell(id, reader.not_run(&error));
+                }
+            }
+        }
+    }
+    let report = Reading::Report(Vec::new());
+    if measured && step(id, &root, coverage::report(), commands, report, true).is_ok() {
+        return;
     }
     tests::finish(id);
 }
@@ -140,6 +190,14 @@ pub fn printed(process: ProcessId, is_stderr: bool, bytes: &[u8]) {
         match &mut run.reading {
             Reading::Tests(reader) => tell(run.id, reader.printed(is_stderr, bytes)),
             Reading::Debug(build) => tests::output(run.id, &build.printed(is_stderr, bytes)),
+            // What cargo says of it is for the user; the report is not.
+            Reading::Clean(said) => {
+                let text = String::from_utf8_lossy(bytes);
+                said.push_str(&text);
+                tests::output(run.id, &text);
+            }
+            Reading::Report(report) if !is_stderr => report.extend_from_slice(bytes),
+            Reading::Report(_) => tests::output(run.id, &String::from_utf8_lossy(bytes)),
         }
     }
 }
@@ -156,7 +214,29 @@ pub fn ended(process: ProcessId, exit_code: Option<i32>) {
     match run.reading {
         Reading::Tests(mut reader) => {
             tell(run.id, reader.ended(exit_code));
-            start_next(run.id, run.root, run.commands);
+            start_next(run.id, run.root, run.commands, run.measured);
+        }
+        Reading::Clean(_) if exit_code == Some(0) => {
+            start_next(run.id, run.root, run.commands, true);
+        }
+        // Nothing can be measured: the tests are not run, and the user is told why.
+        Reading::Clean(said) => {
+            let why = match coverage::is_missing(&said) {
+                true => coverage::HOW_TO_GET.to_owned(),
+                false => "cargo llvm-cov failed. The output of the tests says why.".to_owned(),
+            };
+            guest::show_message(MessageLevel::Error, &why);
+            tests::finish(run.id);
+        }
+        Reading::Report(report) => {
+            if exit_code == Some(0) {
+                let files = coverage::read_lcov(&String::from_utf8_lossy(&report));
+                let files: Vec<_> = files.into_iter().map(file_coverage).collect();
+                tests::coverage(run.id, &files);
+            } else {
+                tests::output(run.id, "cargo llvm-cov did not print what was measured.\n");
+            }
+            tests::finish(run.id);
         }
         Reading::Debug(build) => {
             match build.ended(exit_code) {
@@ -168,6 +248,15 @@ pub fn ended(process: ProcessId, exit_code: Option<i32>) {
             }
             tests::finish(run.id);
         }
+    }
+}
+
+/// A file of the report, as the IDE takes it.
+fn file_coverage((file, lines): (String, coverage::Lines)) -> tests::FileCoverage {
+    let line = |(line, hits)| tests::LineCoverage { line, hits };
+    tests::FileCoverage {
+        file,
+        lines: lines.into_iter().map(line).collect(),
     }
 }
 
@@ -191,6 +280,7 @@ pub fn debug(id: RunId, root: String, test: &str) {
                 commands: VecDeque::new(),
                 reading: Reading::Debug(build),
                 is_cancelled: false,
+                measured: false,
             };
             runs().going.insert(process, run);
         }
@@ -222,6 +312,7 @@ mod tests_of_the_runs {
                 commands: VecDeque::new(),
                 reading: Reading::Tests(Reader::new(root.into(), BTreeSet::new())),
                 is_cancelled: false,
+                measured: false,
             };
             runs.going.insert(process, run);
         }

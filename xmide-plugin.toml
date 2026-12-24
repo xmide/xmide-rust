@@ -126,3 +126,5 @@ projects = ["cargo"]
 projects = ["cargo"]
 # One at a time, with the debugger above.
 debug = true
+# With cargo llvm-cov, which says which lines the tests ran (decision-86).
+coverage = true
