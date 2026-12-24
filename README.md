@@ -11,6 +11,14 @@ runs them with `cargo run` in the folder of the project. `cargo check`, `clippy`
 and module, and have a mark in the editor. They are run with `cargo test`, one, some or all;
 the tests in comments are not among them.
 
+Above a function that can be run, a test, a module of tests and a type, rust-analyzer says
+what can be done there: **Run**, **Debug**, how many implementations a type has. A click
+does it with what the IDE already has: a test or a module is run as from the Tests panel,
+and one test is debugged as from there; `main` and an example are run or debugged as their
+entry of the Run and Debug panel; the implementations are listed in the References panel.
+Not from there: the tests in comments and benchmarks. The setting `editor.code_lens` of the
+IDE takes them all away.
+
 When a file is saved, rust-analyzer checks the project with `cargo check`. To have the lints
 of [clippy](https://doc.rust-lang.org/clippy/) underlined and in the Problems panel too, set
 **check** of the Rust plugin to `clippy` in Preferences, or in a settings file, the user's or

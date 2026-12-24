@@ -46,6 +46,20 @@ program = "rust-analyzer"
 install = "rustup component add rust-analyzer"
 # It can be told what to check with, which the setting below says for each project.
 settings = {}
+# What is above a function, a test or a type ("Run", "Debug", "2 implementations") leads to
+# commands that rust-analyzer leaves to its client: the plugin runs them, as what the IDE
+# already has of the project (its tests, what can be run in it). rust-analyzer only gives
+# those lenses to a client that tells it so, in its own way.
+commands = [
+    "rust-analyzer.runSingle",
+    "rust-analyzer.debugSingle",
+    "rust-analyzer.showReferences",
+]
+experimental = { commands = { commands = [
+    "rust-analyzer.runSingle",
+    "rust-analyzer.debugSingle",
+    "rust-analyzer.showReferences",
+] } }
 
 [[contributes.settings]]
 key = "check"

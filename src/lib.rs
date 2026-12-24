@@ -8,6 +8,7 @@
 mod cargo;
 mod check;
 mod crates;
+mod lenses;
 mod runs;
 mod source;
 mod test_debug;
@@ -21,12 +22,15 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use xm_plugin_api::guest::{
-    self, MessageLevel, Plugin, SettingValue, files, language_servers, process, run, tests,
+    self, MessageLevel, Plugin, SettingValue, files,
+    language_servers::{self, CommandOutcome, Locations},
+    process, run, tests,
     view::{Event, Patch, Tree},
 };
 
 use cargo::Workspace;
 use check::{Checks, Step};
+use lenses::Wanted;
 use runs::{Answer, Discovery, Subject};
 use test_items::Sources;
 
@@ -279,6 +283,25 @@ impl Plugin for Rust {
         if !matches!(event, Event::InputChanged(_)) {
             show_browser();
         }
+    }
+
+    // A lens of rust-analyzer: what it asks for is something the IDE already has.
+    fn run_server_command(
+        _server: String,
+        root: String,
+        command: String,
+        arguments: String,
+    ) -> Result<CommandOutcome, String> {
+        let tests = test_runs::tests_of(&root);
+        Ok(match lenses::read(&command, &arguments, &tests)? {
+            Wanted::RunTests(id) => CommandOutcome::RunTests(vec![id]),
+            Wanted::DebugTest(id) => CommandOutcome::DebugTest(id),
+            Wanted::Run(id) => CommandOutcome::Run(id),
+            Wanted::Debug(id) => CommandOutcome::Debug(id),
+            Wanted::Places(title, places) => {
+                CommandOutcome::ShowLocations(Locations { title, places })
+            }
+        })
     }
 
     fn discover_tests(root: String, _project: String) {

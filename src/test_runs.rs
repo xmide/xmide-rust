@@ -64,6 +64,11 @@ pub fn set_items(root: &str, items: &[TestItem]) {
     runs().tests.insert(root.to_owned(), tests);
 }
 
+/// The ids of the tests of the workspace at `root`, as the IDE was last given them.
+pub fn tests_of(root: &str) -> BTreeSet<String> {
+    runs().tests.get(root).cloned().unwrap_or_default()
+}
+
 /// The workspace at `root` is not open any more: nobody sees how its runs go.
 pub fn forget(root: &str) {
     let stopped = runs().forget(root);
