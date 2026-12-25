@@ -78,6 +78,25 @@ and `rustup component add llvm-tools-preview`); without it the IDE says so and r
 Two packages that each have a test target of the same name are told apart by the order
 cargo runs them in.
 
+Where the time of a program goes is shown by **Run: Profile...**: choose a binary or an
+example, and use the program; when it ends, or with **Stop and Show**, its tab shows a flame
+graph and a table of its functions. Cargo builds it as `--release` does (or with the profile
+its arguments name), with the lines of its source and its symbols kept whatever `Cargo.toml`
+says, so the first time takes as long as a release build. The program gets no input, and what
+it prints is in the Output panel. A configuration of your own that runs `cargo run`, or a
+program that is already built, is recorded too; `cargo check` and the like are not programs,
+and the IDE says so.
+
+It is recorded with `sample`, which is on every Mac: it looks at every thread each
+millisecond, for an hour at most. The time a thread spends waiting is left out, and with it
+that of reading files, which cannot be told apart. When the program ends, what it started and
+left running ends with it. What the
+compiler put inline counts for the function it is in. `sample` first reads the symbols of the
+program: of a large one the first seconds are missing, and one that ends within them has
+nothing to show. It is only for macOS for now.
+The program is started by itself and not by cargo: it does not have the variables that `cargo
+run` gives it, such as `CARGO_MANIFEST_DIR`.
+
 A program that already runs is debugged with **Debug: Attach to Process...**: choose it in
 the list, by its name, and lldb-dap is attached to it. Stop Debugging lets go of it, and it
 goes on running. The system decides which programs may be attached to, and a program

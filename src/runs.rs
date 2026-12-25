@@ -132,7 +132,7 @@ impl Discovery {
 /// without the warnings before it. Cargo first says what it was doing, which is always to
 /// read the workspace, and then one cause after another: those are enough. The paths in the
 /// workspace, at `root`, are from there.
-fn reason(stderr: &str, root: &str) -> String {
+pub fn reason(stderr: &str, root: &str) -> String {
     let errors = stderr.split("error: ");
     let error = errors.skip(1).find(|error| !error.trim().is_empty());
     let mut parts: Vec<&str> = error

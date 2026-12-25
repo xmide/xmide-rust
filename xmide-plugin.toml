@@ -103,6 +103,14 @@ process = "pid"
 [contributes.run]
 projects = ["cargo"]
 
+# Where the time of one of those programs goes: it is built as it is released and recorded with
+# macOS's sample, which is there on every Mac (decision-92 of the IDE).
+[[contributes.profilers]]
+id = "sample"
+name = "sample"
+projects = ["cargo"]
+measures = ["cpu"]
+
 # How cargo writes an error or a warning, whoever found it (rustc, clippy or cargo itself):
 # what is wrong, and below it where. The IDE lists those of what is run (decision-76).
 [[contributes.problems]]

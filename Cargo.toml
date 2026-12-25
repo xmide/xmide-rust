@@ -13,6 +13,8 @@ crate-type = ["cdylib"]
 xm_plugin_api = { path = "../ide/crates/xm_plugin_api", features = ["guest"] }
 # MIT OR Apache-2.0. Reads the tokens of a source file, with their lines.
 proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+# MIT OR Apache-2.0. The names of functions as they are written, in a profile.
+rustc-demangle = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -2,7 +2,7 @@
 //!
 //! The language, the kind of project and rust-analyzer, which the IDE starts and talks to
 //! itself, are in its manifest (`xmide-plugin.toml`). The component finds what can be run in a
-//! workspace, and its tests, and runs them, has the panel that looks for crates, and tells
+//! workspace, and its tests, runs them and records profiles, has the panel that looks for crates, and tells
 //! rust-analyzer what to check with.
 
 mod cargo;
@@ -10,7 +10,9 @@ mod check;
 mod coverage;
 mod crates;
 mod lenses;
+mod profile;
 mod runs;
+mod sample_report;
 mod source;
 mod test_debug;
 mod test_items;
@@ -25,7 +27,9 @@ use std::time::{Duration, Instant};
 use xm_plugin_api::guest::{
     self, MessageLevel, Plugin, SettingValue, files,
     language_servers::{self, CommandOutcome, Locations},
-    process, run, tests,
+    process,
+    profiling::{ProfileId, ProfileRequest},
+    run, tests,
     view::{Event, Patch, Tree},
 };
 
@@ -333,6 +337,14 @@ impl Plugin for Rust {
         asked(root, Subject::Runs);
     }
 
+    fn start_profile(profile: ProfileId, request: ProfileRequest) {
+        profile::start(profile, request);
+    }
+
+    fn stop_profile(profile: ProfileId) {
+        profile::stop(profile);
+    }
+
     fn handle_project_closed(root: String, _project: String) {
         discovery().forget(&root);
         checks().forget(&root);
@@ -352,10 +364,12 @@ impl Plugin for Rust {
         discovery().printed(process, is_stderr, &bytes);
         browser().printed(process, is_stderr, &bytes);
         test_runs::printed(process, is_stderr, &bytes);
+        profile::printed(process, is_stderr, &bytes);
     }
 
     fn handle_process_exit(process: process::ProcessId, exit_code: Option<i32>) {
         test_runs::ended(process, exit_code);
+        profile::ended(process, exit_code);
         let step = checks().ended(process, exit_code);
         if let Some((root, step)) = step {
             take_check_step(&root, step);
