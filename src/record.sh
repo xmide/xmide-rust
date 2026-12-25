@@ -1,11 +1,16 @@
 # Runs a program and records it with macOS's `sample`, which has to be told its process:
-#     record.sh <folder> <program> [arguments]
-# Leaves in the folder `report.txt`, if there is something to say, and `log.txt`, with what
+#     record.sh <program> [arguments]
+# It may be `cargo run` that starts it, as its runner: it is then the process that cargo was, and
+# the program has the variables that cargo gives it, but not those that made this its runner.
+# Leaves in the folder XMIDE_RECORD_FOLDER `report.txt`, if there is something to say, and `log.txt`, with what
 # `sample` says of itself. The program ends by itself, or when the input of this ends: that is
 # how the plugin says that it is enough, since a kill would also end `sample`, before it
 # writes. 127 is that there is no `sample`.
-folder=$1
-shift
+folder=$XMIDE_RECORD_FOLDER
+unset XMIDE_RECORD XMIDE_RECORD_FOLDER CARGO_TERM_QUIET CARGO_TERM_VERBOSE
+for system in APPLE_DARWIN UNKNOWN_LINUX_GNU UNKNOWN_LINUX_MUSL; do
+    unset CARGO_TARGET_AARCH64_${system}_RUNNER CARGO_TARGET_X86_64_${system}_RUNNER
+done
 command -v sample >/dev/null 2>&1 || exit 127
 exec 3<&0
 "$@" </dev/null &

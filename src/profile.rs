@@ -1,11 +1,15 @@
 //! Profiles of the programs of a workspace (decision-92 of the IDE): cargo builds one as it is
 //! released, with the lines of its source, and it runs with macOS's `sample` looking at it (see
 //! `record.sh`), whose report is told to the IDE.
+//!
+//! It is the `cargo run` of the configuration that does both, so what it runs, and the folder
+//! and the variables that the program has, are those of any other time. What it runs the program
+//! with, its runner, is given in the environment: first one that does nothing, which leaves it
+//! built, and then the script. A runner of the project's own is not used.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use serde::Deserialize;
 use xm_plugin_api::guest::files;
 use xm_plugin_api::guest::process::{self, ProcessId, SpawnOptions};
 use xm_plugin_api::guest::profiling::{self, Frame, ProfileId, ProfileRequest, Sample};
@@ -34,10 +38,9 @@ struct Recording {
 }
 
 enum Step {
-    /// Cargo builds the program, which is then started so.
+    /// Cargo builds the program, which is then recorded so.
     Build {
-        start: SpawnOptions,
-        stdout: Vec<u8>,
+        record: SpawnOptions,
         stderr: Vec<u8>,
     },
     /// It runs.
@@ -51,19 +54,70 @@ fn recordings() -> MutexGuard<'static, HashMap<ProcessId, Recording>> {
     RECORDINGS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The variables that name the runner of cargo, by the system the program is built for.
+const RUNNERS: [&str; 6] = [
+    "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER",
+    "CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER",
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER",
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUNNER",
+];
+
+/// A runner that runs nothing.
+const ONLY_BUILD: &str = "true";
+
+/// One that is the script in `XMIDE_RECORD`. Cargo cuts it at its spaces, whatever is around
+/// them, so the one inside its third word is written as the shell knows it.
+const RECORD_RUNNER: &str = r#"sh -c eval${IFS}"$XMIDE_RECORD" record"#;
+
+/// The options of `cargo run` that are followed by a value.
+const WITH_VALUE: [&str; 17] = [
+    "--bin",
+    "--example",
+    "--package",
+    "-p",
+    "--features",
+    "-F",
+    "--jobs",
+    "-j",
+    "--profile",
+    "--target",
+    "--target-dir",
+    "--manifest-path",
+    "--lockfile-path",
+    "--message-format",
+    "--color",
+    "--config",
+    "-Z",
+];
+
+/// How many of these arguments of a `cargo run` are its own: from the first that is no option
+/// on, or after `--`, they are the program's.
+fn own_options(args: &[String]) -> usize {
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        if arg == "--" || !arg.starts_with('-') {
+            break;
+        }
+        at += match WITH_VALUE.contains(&arg.as_str()) {
+            true => 2,
+            false => 1,
+        };
+    }
+    at.min(args.len())
+}
+
 /// What is recorded of a configuration that runs `program` with `args`.
 #[derive(Debug, PartialEq, Eq)]
 enum Recorded {
-    /// The program that cargo builds with `build`, with the arguments `args`.
-    Built {
-        build: Vec<String>,
-        args: Vec<String>,
-    },
+    /// What cargo runs with these arguments.
+    ByCargo(Vec<String>),
     /// What the configuration says: some other program of the user's.
     Itself,
 }
 
-/// What to build and run for a configuration, or why it is not recorded.
+/// What to run for a configuration, or why it is not recorded.
 fn recorded(program: &str, args: &[String]) -> Result<Recorded, String> {
     if program != "cargo" {
         return Ok(Recorded::Itself);
@@ -74,26 +128,25 @@ fn recorded(program: &str, args: &[String]) -> Result<Recorded, String> {
     let Some(run) = run else {
         return Err("Only a program can be profiled: choose a binary or an example.".into());
     };
-    let end = args
-        .iter()
-        .position(|arg| arg == "--")
-        .unwrap_or(args.len());
-    let mut build: Vec<String> = args[..end].to_vec();
-    build[run] = "build".into();
-    let profile = build_profile(&build[run..]);
+    let (before, after) = args.split_at(run + 1);
+    let own = &after[..own_options(after)];
+    // Said so it counts more than the variables: the program would not be recorded.
+    if own.iter().any(|arg| arg.contains("runner")) {
+        return Err("A program with a runner in its cargo arguments cannot be profiled.".into());
+    }
+    let profile = build_profile(own);
+    let mut all = before.to_vec();
     if profile.is_none() {
-        build.push("--release".into());
+        all.push("--release".into());
     }
     let profile = profile.unwrap_or_else(|| "release".into());
-    // Its lines, whatever the project says, and nothing taken out of it.
+    // Its lines, whatever the files of the project say, and nothing taken out of it.
     for setting in ["debug=\"line-tables-only\"", "strip=\"none\""] {
         let setting = format!("profile.{profile}.{setting}");
-        build.extend(["--config".into(), setting]);
+        all.extend(["--config".into(), setting]);
     }
-    // The program it leaves is said there, and what is wrong is printed as always.
-    build.extend(["--message-format".into(), "json-render-diagnostics".into()]);
-    let args = args.get(end + 1..).unwrap_or_default().to_vec();
-    Ok(Recorded::Built { build, args })
+    all.extend(after.iter().cloned());
+    Ok(Recorded::ByCargo(all))
 }
 
 /// The profile of cargo that the arguments of a build ask for, if they do.
@@ -121,24 +174,6 @@ fn settings_name(profile: &str) -> String {
     }
 }
 
-/// The program a build left, from what it printed.
-fn built_program(stdout: &str) -> Result<String, String> {
-    #[derive(Deserialize)]
-    struct Artifact {
-        executable: Option<String>,
-    }
-    let artifacts = stdout.lines();
-    let artifacts = artifacts.filter_map(|line| serde_json::from_str::<Artifact>(line).ok());
-    let mut programs: Vec<String> = artifacts.filter_map(|it| it.executable).collect();
-    match programs.len() {
-        0 => Err("Cargo built no program.".into()),
-        1 => Ok(programs.remove(0)),
-        _ => {
-            Err("Cargo built several programs: say which in the configuration, with --bin.".into())
-        }
-    }
-}
-
 /// Why cargo built nothing, from what it printed: the first error of the compiler and where it
 /// is, or what cargo itself says.
 fn why_not_built(stderr: &str, root: &str) -> String {
@@ -156,20 +191,50 @@ fn why_not_built(stderr: &str, root: &str) -> String {
     }
 }
 
-/// How `program` is run to be recorded, with its files in `folder`.
-fn record_options(
-    folder: &str,
-    program: String,
-    args: Vec<String>,
-    start: SpawnOptions,
-) -> SpawnOptions {
-    let script = ["-c", RECORD, "record", folder].map(str::to_owned);
-    let args = script.into_iter().chain([program]).chain(args).collect();
+/// What the script reads from its environment, for a program recorded in `folder`.
+fn script_env(folder: &str) -> [(String, String); 1] {
+    [("XMIDE_RECORD_FOLDER".into(), folder.into())]
+}
+
+/// How `start` is run to be recorded, with its files in `folder`.
+fn record_options(folder: &str, start: SpawnOptions) -> SpawnOptions {
+    let script = ["-c", RECORD, "record", &start.program].map(str::to_owned);
+    let mut env = start.env;
+    env.extend(script_env(folder));
     SpawnOptions {
         program: "sh".into(),
-        args,
+        args: script.into_iter().chain(start.args).collect(),
+        env,
         ..start
     }
+}
+
+/// How `cargo`, a `cargo run`, only builds the program; and how it runs it to be recorded, with
+/// its files in `folder`.
+fn cargo_options(folder: &str, cargo: SpawnOptions) -> (SpawnOptions, SpawnOptions) {
+    let with_runner = |runner: &str| {
+        let mut options = SpawnOptions {
+            program: cargo.program.clone(),
+            args: cargo.args.clone(),
+            cwd: cargo.cwd.clone(),
+            env: cargo.env.clone(),
+        };
+        let runners = RUNNERS.map(|name| (name.to_owned(), runner.to_owned()));
+        options.env.extend(runners);
+        options
+    };
+    let mut record = with_runner(RECORD_RUNNER);
+    record.env.push(("XMIDE_RECORD".into(), RECORD.into()));
+    record.env.extend(script_env(folder));
+    // It was built already: what is printed is the program's. Cargo refuses to be both, and a
+    // project may say that it is verbose.
+    for (name, value) in [
+        ("CARGO_TERM_QUIET", "true"),
+        ("CARGO_TERM_VERBOSE", "false"),
+    ] {
+        record.env.push((name.into(), value.into()));
+    }
+    (with_runner(ONLY_BUILD), record)
 }
 
 /// The IDE asks for a profile.
@@ -184,27 +249,24 @@ pub fn start(profile: ProfileId, request: ProfileRequest) {
         Ok(recorded) => recorded,
         Err(error) => return profiling::fail(profile, &error),
     };
-    let options = |program: String, args: Vec<String>| SpawnOptions {
-        program,
+    let options = |args: Vec<String>| SpawnOptions {
+        program: configuration.program.clone(),
         args,
         cwd: Some(configuration.cwd.clone().unwrap_or_else(|| root.clone())),
         env: configuration.env.clone(),
     };
     let step = match recorded {
         Recorded::Itself => {
-            let start = options(String::new(), Vec::new());
-            let (program, args) = (configuration.program.clone(), configuration.args.clone());
-            let start = record_options(&folder, program, args, start);
+            let start = record_options(&folder, options(configuration.args.clone()));
             process::spawn(&start).map(|process| (process, Step::Record))
         }
-        Recorded::Built { build, args } => {
+        Recorded::ByCargo(args) => {
+            let (build, record) = cargo_options(&folder, options(args));
             let step = Step::Build {
-                start: options(String::new(), args),
-                stdout: Vec::new(),
+                record,
                 stderr: Vec::new(),
             };
-            let cargo = options(configuration.program.clone(), build);
-            process::spawn_background(&cargo).map(|process| (process, step))
+            process::spawn_background(&build).map(|process| (process, step))
         }
     };
     match step {
@@ -237,17 +299,15 @@ pub fn stop(profile: ProfileId) {
     }
 }
 
-/// What the cargo of a build prints is kept until it ends.
+/// What the cargo of a build says is kept until it ends.
 pub fn printed(process: ProcessId, is_stderr: bool, bytes: &[u8]) {
     if let Some(Recording {
-        step: Step::Build { stdout, stderr, .. },
+        step: Step::Build { stderr, .. },
         ..
     }) = recordings().get_mut(&process)
+        && is_stderr
     {
-        match is_stderr {
-            true => stderr.extend_from_slice(bytes),
-            false => stdout.extend_from_slice(bytes),
-        }
+        stderr.extend_from_slice(bytes);
     }
 }
 
@@ -270,12 +330,7 @@ fn go_on(recording: Recording, exit_code: Option<i32>) -> Result<(), String> {
         step,
         is_stopped,
     } = recording;
-    let Step::Build {
-        start,
-        stdout,
-        stderr,
-    } = step
-    else {
+    let Step::Build { record, stderr } = step else {
         if exit_code == Some(NO_SAMPLE) {
             return Err("Programs are recorded with macOS's sample, which is not there.".into());
         }
@@ -290,11 +345,8 @@ fn go_on(recording: Recording, exit_code: Option<i32>) -> Result<(), String> {
         let why = why_not_built(&String::from_utf8_lossy(&stderr), &root);
         return Err(format!("Cargo could not build the program: {why}"));
     }
-    let program = built_program(&String::from_utf8_lossy(&stdout))?;
-    let args = start.args.clone();
-    let options = record_options(&folder, program, args, start);
     // What it prints is for the user.
-    let process = process::spawn(&options)?;
+    let process = process::spawn(&record)?;
     let recording = Recording {
         profile,
         root,
@@ -355,41 +407,54 @@ mod tests {
         text.split(' ').map(str::to_owned).collect()
     }
 
-    /// How a cargo with these arguments is built, and what its program is given.
-    fn built(text: &str) -> (String, String) {
+    /// The arguments of the cargo that a configuration with these is recorded with.
+    fn by_cargo(text: &str) -> String {
         match recorded("cargo", &args(text)).unwrap() {
-            Recorded::Built { build, args } => (build.join(" "), args.join(" ")),
-            Recorded::Itself => panic!("built by cargo"),
+            Recorded::ByCargo(args) => args.join(" "),
+            Recorded::Itself => panic!("run by cargo"),
         }
     }
 
     #[test]
     fn a_program_is_built_as_it_is_released_with_its_lines() {
-        let end = |profile: &str| {
+        let with = |profile: &str| {
             format!(
                 "--config profile.{profile}.debug=\"line-tables-only\" \
-                 --config profile.{profile}.strip=\"none\" \
-                 --message-format json-render-diagnostics"
+                 --config profile.{profile}.strip=\"none\""
             )
         };
-        let release = end("release");
-        let (build, given) = built("run --package shop --bin shop");
-        let expected = format!("build --package shop --bin shop --release {release}");
-        assert_eq!((build, given), (expected, String::new()));
-
-        // What the program is given is not cargo's, also when it looks so.
-        let (build, given) = built("run --release -- --profile a -- b");
-        assert_eq!(build, format!("build --release {release}"));
-        assert_eq!(given, "--profile a -- b");
-
-        // A profile that is asked for is the one that is built.
-        let (build, _) = built("+nightly run --profile bench");
+        let release = with("release");
         assert_eq!(
-            build,
-            format!("+nightly build --profile bench {}", end("bench"))
+            by_cargo("run --package shop --bin shop"),
+            format!("run --release {release} --package shop --bin shop")
         );
-        let (build, _) = built("run --profile=dev");
-        assert_eq!(build, format!("build --profile=dev {}", end("dev")));
+        // What the program is given is not cargo's, also when it looks so.
+        assert_eq!(
+            by_cargo("run --release -- --profile a -- b"),
+            format!("run {release} --release -- --profile a -- b")
+        );
+        for given in [
+            "run -- --release",
+            "r input.txt --release",
+            "run --bin a b -r",
+        ] {
+            let (run, rest) = given.split_once(' ').unwrap();
+            assert_eq!(by_cargo(given), format!("{run} --release {release} {rest}"));
+        }
+        // A profile that is asked for is the one that is built.
+        assert_eq!(
+            by_cargo("+nightly run --profile bench"),
+            format!("+nightly run {} --profile bench", with("bench"))
+        );
+        assert_eq!(
+            by_cargo("run --features a --profile=dev"),
+            format!("run {} --features a --profile=dev", with("dev"))
+        );
+        // A value that is missing is for cargo to say.
+        assert_eq!(
+            by_cargo("run --bin"),
+            format!("run --release {release} --bin")
+        );
     }
 
     #[test]
@@ -397,19 +462,9 @@ mod tests {
         for wrong in ["check --workspace", "test run", "build --bin run"] {
             assert!(recorded("cargo", &args(wrong)).is_err(), "{wrong}");
         }
+        let with_runner = "run --config target.x.runner=\"env\"";
+        assert!(recorded("cargo", &args(with_runner)).is_err());
         assert_eq!(recorded("bin/shop", &args("-a")), Ok(Recorded::Itself));
-    }
-
-    #[test]
-    fn the_program_is_where_cargo_says_that_it_left_it() {
-        let library = r#"{"reason":"compiler-artifact","executable":null}"#;
-        let shop = r#"{"reason":"compiler-artifact","executable":"/ws/target/release/shop"}"#;
-        let end = r#"{"reason":"build-finished","success":true}"#;
-        let said = [library, shop, end].join("\n");
-        assert_eq!(built_program(&said).unwrap(), "/ws/target/release/shop");
-        assert!(built_program(end).unwrap_err().contains("no program"));
-        let two = [shop, shop].join("\n");
-        assert!(built_program(&two).unwrap_err().contains("--bin"));
     }
 
     #[test]
@@ -448,16 +503,15 @@ mod tests {
             let folder = parent.join(name);
             std::fs::create_dir_all(&folder).unwrap();
             let start = SpawnOptions {
-                program: String::new(),
-                args: Vec::new(),
+                program: program[0].into(),
+                args: program[1..].iter().map(|it| (*it).to_owned()).collect(),
                 cwd: None,
                 env: Vec::new(),
             };
-            let given = program[1..].iter().map(|it| (*it).to_owned()).collect();
-            let folder_name = folder.to_str().unwrap();
-            let options = record_options(folder_name, program[0].into(), given, start);
+            let options = record_options(folder.to_str().unwrap(), start);
             let mut script = Command::new(options.program)
                 .args(options.args)
+                .envs(options.env)
                 // As the IDE does.
                 .process_group(0)
                 .stdin(Stdio::piped())
@@ -490,6 +544,98 @@ mod tests {
         let found = record("missing", &["/no/such/program"], None);
         assert!(found.stacks.is_empty());
         assert!(start.elapsed() < Duration::from_secs(40));
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    /// The two steps of a `cargo run`, with the cargo that runs this test: the program has what
+    /// cargo gives it, whatever the project says of its runner, and nothing of ours.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_that_cargo_runs_is_recorded_with_what_cargo_gives_it() {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let name = format!("xmide-rust-cargo-{}", std::process::id());
+        let parent = std::env::temp_dir().join(name);
+        let (project, folder) = (parent.join("a shop"), parent.join("its report"));
+        for folder in [&folder, &project.join("src/bin"), &project.join(".cargo")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        // Two programs: cargo knows which one is run, and what is its argument.
+        let manifest = "[package]\nname = \"shop\"\nversion = \"1.2.3\"\nedition = \"2024\"\n\
+                        default-run = \"shop\"\n[workspace]\n";
+        std::fs::write(project.join("Cargo.toml"), manifest).unwrap();
+        let config = "[env]\nSHOP = \"open\"\n[term]\nverbose = true\n\
+                      [target.'cfg(unix)']\nrunner = \"no-such-runner\"\n";
+        std::fs::write(project.join(".cargo/config.toml"), config).unwrap();
+        std::fs::write(project.join("src/bin/other.rs"), "fn main() {}").unwrap();
+        let program = r#"
+            fn main() {
+                for name in ["CARGO_MANIFEST_DIR", "CARGO_PKG_VERSION", "SHOP", "OWN"] {
+                    println!("{name}={}", std::env::var(name).unwrap_or_default());
+                }
+                println!("{:?}", std::env::args().skip(1).collect::<Vec<_>>());
+                for (name, _) in std::env::vars() {
+                    if name.starts_with("XMIDE_") || name.ends_with("_RUNNER") {
+                        println!("left {name}");
+                    }
+                }
+                let start = std::time::Instant::now();
+                while start.elapsed().as_millis() < 700 {
+                    std::hint::spin_loop();
+                }
+            }
+        "#;
+        std::fs::write(project.join("src/main.rs"), program).unwrap();
+
+        let Ok(Recorded::ByCargo(args)) = recorded("cargo", &args("run in.txt --release")) else {
+            panic!("cargo runs it");
+        };
+        let cargo = SpawnOptions {
+            program: std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()),
+            args,
+            cwd: Some(project.to_str().unwrap().into()),
+            env: vec![("OWN".into(), "yes".into())],
+        };
+        let run = |options: SpawnOptions| {
+            let child = Command::new(options.program)
+                .args(options.args)
+                .envs(options.env)
+                .env_remove("CARGO_TARGET_DIR")
+                .current_dir(options.cwd.unwrap())
+                // As the IDE does: the script ends its group.
+                .process_group(0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn();
+            let mut child = child.unwrap();
+            // Its input stays open: the end of it is that the user wants no more.
+            let input = child.stdin.take();
+            let output = child.wait_with_output().unwrap();
+            drop(input);
+            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+            (text(&output.stdout), text(&output.stderr), output.status)
+        };
+        let (build, record) = cargo_options(folder.to_str().unwrap(), cargo);
+        // Built, and not run.
+        let (printed, said, status) = run(build);
+        assert!(status.success() && printed.is_empty(), "{printed}{said}");
+        assert!(!folder.join("report.txt").exists());
+        let (printed, said, _) = run(record);
+        let real = project.canonicalize().unwrap();
+        let expected = format!(
+            "CARGO_MANIFEST_DIR={}\nCARGO_PKG_VERSION=1.2.3\nSHOP=open\nOWN=yes\n\
+             [\"in.txt\", \"--release\"]\n",
+            real.display()
+        );
+        assert_eq!((printed, said.as_str()), (expected, ""));
+        let report = std::fs::read(folder.join("report.txt")).unwrap();
+        let found = sample_report::read(&String::from_utf8_lossy(&report));
+        let ours = found.places.iter().any(|place| {
+            let source = place.source.as_ref();
+            source.is_some_and(|(file, _)| file.ends_with("src/main.rs"))
+        });
+        assert!(ours && !found.stacks.is_empty());
         std::fs::remove_dir_all(&parent).unwrap();
     }
 }

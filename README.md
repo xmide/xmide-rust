@@ -94,8 +94,12 @@ left running ends with it. What the
 compiler put inline counts for the function it is in. `sample` first reads the symbols of the
 program: of a large one the first seconds are missing, and one that ends within them has
 nothing to show. It is only for macOS for now.
-The program is started by itself and not by cargo: it does not have the variables that `cargo
-run` gives it, such as `CARGO_MANIFEST_DIR`.
+It is `cargo run` that starts the program, as at any other time, so it has the variables that
+cargo gives it, such as `CARGO_MANIFEST_DIR`, and those of `[env]`. A `runner` that the project
+sets for its programs is not used: the one that records takes its place. Cargo is asked twice,
+to build and to run, so a project that it builds again each time is built twice. A program that
+needs the Rust libraries at run time (`-C prefer-dynamic`) does not start: macOS keeps where
+they are from what a script starts.
 
 A program that already runs is debugged with **Debug: Attach to Process...**: choose it in
 the list, by its name, and lldb-dap is attached to it. Stop Debugging lets go of it, and it
