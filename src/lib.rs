@@ -360,9 +360,9 @@ impl Plugin for Rust {
         output: process::OutputStream,
         bytes: Vec<u8>,
     ) {
+        discovery().printed(process, output, &bytes);
+        browser().printed(process, output, &bytes);
         let is_stderr = matches!(output, process::OutputStream::Stderr);
-        discovery().printed(process, is_stderr, &bytes);
-        browser().printed(process, is_stderr, &bytes);
         test_runs::printed(process, is_stderr, &bytes);
         profile::printed(process, is_stderr, &bytes);
     }

@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use xm_plugin_api::guest::process::{Collector, OutputStream};
 use xm_plugin_api::guest::view::{Event, Node, NodeId, NodeKind, TextInput, Tree};
 
 /// The id of the view in the manifest.
@@ -64,14 +65,6 @@ enum Work {
     },
 }
 
-/// The cargo that is running, and what it printed.
-struct Running {
-    process: u64,
-    work: Work,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
 /// What the view shows and does.
 #[derive(Default)]
 pub struct Browser {
@@ -84,7 +77,7 @@ pub struct Browser {
     /// The root and the package crates are added to.
     target: Option<(String, String)>,
     /// One at a time: the buttons do nothing meanwhile.
-    running: Option<Running>,
+    running: Collector<Work>,
     /// Asked for, and not started yet.
     waiting: Option<Work>,
 }
@@ -275,18 +268,14 @@ impl Browser {
     }
 
     fn is_busy(&self) -> bool {
-        self.running.is_some() || self.waiting.is_some()
+        self.running.running().next().is_some() || self.waiting.is_some()
     }
 
     /// The cargo asked for is running, as `process`.
     pub fn started(&mut self, process: u64) {
-        let work = self.waiting.take();
-        self.running = work.map(|work| Running {
-            process,
-            work,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        });
+        if let Some(work) = self.waiting.take() {
+            self.running.started(process, work);
+        }
     }
 
     /// The cargo asked for could not be started.
@@ -296,29 +285,23 @@ impl Browser {
     }
 
     /// A process printed something: kept, if it is the browser's.
-    pub fn printed(&mut self, process: u64, is_stderr: bool, bytes: &[u8]) {
-        if let Some(running) = self.running.as_mut().filter(|it| it.process == process) {
-            let output = match is_stderr {
-                true => &mut running.stderr,
-                false => &mut running.stdout,
-            };
-            output.extend_from_slice(bytes);
-        }
+    pub fn printed(&mut self, process: u64, output: OutputStream, bytes: &[u8]) {
+        self.running.printed(process, output, bytes);
     }
 
     /// A process ended. Whether it was the browser's: the view has to be shown again.
     pub fn ended(&mut self, process: u64, exit_code: Option<i32>) -> bool {
-        let Some(running) = self.running.take_if(|it| it.process == process) else {
+        let Some(ended) = self.running.ended(process, exit_code) else {
             return false;
         };
-        let stderr = String::from_utf8_lossy(&running.stderr);
-        let failed = (exit_code != Some(0)).then(|| failure(&stderr, exit_code));
-        self.status = match (running.work, failed) {
+        let failed = (!ended.is_ok()).then(|| failure(&ended.stderr_text(), exit_code));
+        let printed = ended.stdout_text().into_owned();
+        self.status = match (ended.purpose, failed) {
             (Work::Search { query }, Some(why)) => {
                 format!("The search for \u{201c}{query}\u{201d} failed: {why}")
             }
             (Work::Search { query }, None) => {
-                let (crates, more) = parse_search(&String::from_utf8_lossy(&running.stdout));
+                let (crates, more) = parse_search(&printed);
                 self.crates = crates;
                 let more = more.map(|more| format!(", {more}")).unwrap_or_default();
                 match self.crates.len() {
@@ -415,6 +398,7 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xm_plugin_api::guest::process::OutputStream::{Stderr, Stdout};
     use xm_plugin_api::guest::view::InputChange;
 
     const PRINTED: &str = "\
@@ -492,16 +476,16 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         assert!(shown(&browser).contains(&"Searching for “--serde”…".to_owned()));
 
         // Another process is not its own.
-        browser.printed(8, false, b"other = \"1.0.0\"\n");
+        browser.printed(8, Stdout, b"other = \"1.0.0\"\n");
         assert!(!browser.ended(8, Some(0)));
         let (first, rest) = PRINTED.as_bytes().split_at(30);
-        browser.printed(7, false, first);
+        browser.printed(7, Stdout, first);
         browser.printed(
             7,
-            true,
+            Stderr,
             b"note: to learn more about a package, run `cargo info`\n",
         );
-        browser.printed(7, false, rest);
+        browser.printed(7, Stdout, rest);
         assert!(browser.ended(7, Some(0)));
         let expected = [
             "< --serde >",
@@ -524,7 +508,7 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         browser.started(9);
         browser.printed(
             9,
-            true,
+            Stderr,
             b"    Updating crates.io index\nerror: no network\n\nCaused by: x\n",
         );
         assert!(browser.ended(9, Some(101)));
@@ -548,7 +532,7 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         typed(&mut browser, "serde");
         browser.handle(&Event::Click(SEARCH)).expect("a search");
         browser.started(1);
-        browser.printed(1, false, PRINTED.as_bytes());
+        browser.printed(1, Stdout, PRINTED.as_bytes());
         assert!(browser.ended(1, Some(0)));
         // Without a package there is nothing to add to.
         let (add, dev, build) = (FIRST + EACH + 4, FIRST + EACH + 5, FIRST + EACH + 6);
@@ -576,7 +560,7 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         assert_eq!(browser.handle(&Event::Click(dev)), None, "one at a time");
         browser.printed(
             2,
-            true,
+            Stderr,
             b"      Adding serde_json v1.0.140 to dependencies\n",
         );
         assert!(browser.ended(2, Some(0)));
@@ -594,7 +578,7 @@ odd-one = \"2.0.0-rc.1\"    # says \"hi\" # twice
         browser.started(3);
         browser.printed(
             3,
-            true,
+            Stderr,
             b"error: the crate `serde_json` could not be found\n",
         );
         assert!(browser.ended(3, Some(101)));

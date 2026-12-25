@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use xm_plugin_api::guest::process::{Collector, OutputStream};
+
 use crate::cargo::Workspace;
 
 /// What the IDE asks about a workspace. It asks both when a file is written, one after the
@@ -13,13 +15,11 @@ pub enum Subject {
     Tests,
 }
 
-/// A cargo that is running.
+/// What a cargo that is running is for.
 struct Question {
     root: String,
     /// What it answers.
     subjects: Vec<Subject>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
 }
 
 /// What came of a cargo that ended.
@@ -38,8 +38,7 @@ pub struct Answer {
 /// cargo at a time for each root, and at most one more after it.
 #[derive(Default)]
 pub struct Discovery {
-    /// By the id of the process.
-    running: HashMap<u64, Question>,
+    running: Collector<Question>,
     /// The roots asked about again while their cargo was running.
     again: HashSet<String>,
     /// What the user was last told is wrong with each root, until it is right again.
@@ -51,7 +50,8 @@ impl Discovery {
     /// running also answers the first question about the other subject; a second one about
     /// the same means that something changed.
     pub fn ask(&mut self, root: &str, subject: Subject) -> bool {
-        let Some(question) = self.running.values_mut().find(|it| it.root == root) else {
+        let mut running = self.running.running_mut().map(|(_, question)| question);
+        let Some(question) = running.find(|it| it.root == root) else {
             return true;
         };
         match question.subjects.contains(&subject) {
@@ -66,10 +66,8 @@ impl Discovery {
         let question = Question {
             root,
             subjects: subjects.to_vec(),
-            stdout: Vec::new(),
-            stderr: Vec::new(),
         };
-        self.running.insert(process, question);
+        self.running.started(process, question);
     }
 
     /// No process could be started for `root`.
@@ -77,32 +75,24 @@ impl Discovery {
         self.answer(root, Err(error))
     }
 
-    pub fn printed(&mut self, process: u64, is_stderr: bool, bytes: &[u8]) {
-        if let Some(question) = self.running.get_mut(&process) {
-            match is_stderr {
-                true => question.stderr.extend_from_slice(bytes),
-                false => question.stdout.extend_from_slice(bytes),
-            }
-        }
+    pub fn printed(&mut self, process: u64, output: OutputStream, bytes: &[u8]) {
+        self.running.printed(process, output, bytes);
     }
 
     /// A process ended. `None` if it is none of these.
     pub fn ended(&mut self, process: u64, exit_code: Option<i32>) -> Option<Answer> {
-        let question = self.running.remove(&process)?;
-        let workspace = match exit_code {
-            Some(0) => Workspace::parse(&String::from_utf8_lossy(&question.stdout)),
-            _ => {
-                let stderr = String::from_utf8_lossy(&question.stderr);
-                Err(reason(&stderr, &question.root))
-            }
+        let ended = self.running.ended(process, exit_code)?;
+        let workspace = match ended.is_ok() {
+            true => Workspace::parse(&ended.stdout_text()),
+            false => Err(reason(&ended.stderr_text(), &ended.purpose.root)),
         };
-        Some(self.answer(question.root, workspace))
+        Some(self.answer(ended.purpose.root, workspace))
     }
 
     /// The workspace at `root` is not open any more. What a cargo that is still running says
     /// of it is nobody's: if the workspace comes back, another one is started.
     pub fn forget(&mut self, root: &str) {
-        self.running.retain(|_, question| question.root != root);
+        self.running.retain(|question| question.root != root);
         self.again.remove(root);
         self.problems.remove(root);
     }
@@ -152,6 +142,7 @@ pub fn reason(stderr: &str, root: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xm_plugin_api::guest::process::OutputStream::{Stderr, Stdout};
 
     const SHOP: &[u8] =
         br#"{"workspace_root": "/shop", "target_directory": "/t", "packages": [{"name": "shop", "targets": []}]}"#;
@@ -162,11 +153,11 @@ mod tests {
         assert!(discovery.ask("/shop", Subject::Runs));
         discovery.started(7, "/shop".into(), &[Subject::Runs]);
         let (start, end) = SHOP.split_at(40);
-        discovery.printed(7, false, start);
-        discovery.printed(7, true, b"warning: something");
-        discovery.printed(7, false, end);
+        discovery.printed(7, Stdout, start);
+        discovery.printed(7, Stderr, b"warning: something");
+        discovery.printed(7, Stdout, end);
         // Of another process of the plugin.
-        discovery.printed(8, false, b"?");
+        discovery.printed(8, Stdout, b"?");
         assert_eq!(discovery.ended(8, Some(0)), None);
 
         let answer = discovery.ended(7, Some(0)).unwrap();
@@ -220,9 +211,9 @@ mod tests {
         // It comes back while the first cargo runs: that one is not waited for, nor heard.
         assert!(discovery.ask("/shop", Subject::Runs));
         discovery.started(3, "/shop".into(), &[Subject::Runs]);
-        discovery.printed(1, true, b"error: no such folder");
+        discovery.printed(1, Stderr, b"error: no such folder");
         assert_eq!(discovery.ended(1, Some(101)), None);
-        discovery.printed(3, true, b"error: a typo");
+        discovery.printed(3, Stderr, b"error: a typo");
         let answer = discovery.ended(3, Some(101)).unwrap();
         assert_eq!(
             (answer.problem.as_deref(), answer.again),
@@ -272,7 +263,7 @@ mod tests {
         let mut fail = |discovery: &mut Discovery, stderr: &str| {
             process += 1;
             discovery.started(process, "/shop".into(), &[Subject::Runs]);
-            discovery.printed(process, true, stderr.as_bytes());
+            discovery.printed(process, Stderr, stderr.as_bytes());
             let answer = discovery.ended(process, Some(101)).unwrap();
             assert_eq!(answer.workspace, None);
             answer.problem
@@ -287,7 +278,7 @@ mod tests {
 
         // Right, and then wrong in the same way: that is news again.
         discovery.started(100, "/shop".into(), &[Subject::Runs]);
-        discovery.printed(100, false, SHOP);
+        discovery.printed(100, Stdout, SHOP);
         assert_eq!(discovery.ended(100, Some(0)).unwrap().problem, None);
         assert!(fail(&mut discovery, "").is_some());
 
